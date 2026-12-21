@@ -243,11 +243,12 @@ def make_app_window(hwnd: int) -> None:
     user32.SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_MINIMIZEBOX | WS_SYSMENU)
 
 
-def round_corners(hwnd: int) -> None:
-    """Windows 11 rounded corners; silently does nothing on older systems."""
+def square_dwm_corners(hwnd: int) -> None:
+    """Ask Windows 11 not to round (and outline) the window: it draws its own corners.
+    Silently does nothing on older systems."""
     try:
         dwmapi = ctypes.WinDLL("dwmapi")
-        preference = ctypes.c_int(2)  # DWMWCP_ROUND
+        preference = ctypes.c_int(1)  # DWMWCP_DONOTROUND
         dwmapi.DwmSetWindowAttribute(wintypes.HWND(hwnd), 33, ctypes.byref(preference), ctypes.sizeof(preference))
     except OSError:
         pass

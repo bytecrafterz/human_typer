@@ -13,10 +13,12 @@ First time on another PC with Python: run `setup.bat` (creates `.venv`, installs
 
 ## The window
 
-A small dark widget (about 440 x 560) with its own title bar:
+A small dark widget (about 355 x 470) with rounded corners and its own title bar. The corners are
+drawn by the app itself, so they are round on every Windows version, also on servers and virtual
+machines where Windows draws square windows.
 
-* **Title bar**: drag it to move the window. On the right:
-  * the round **collapse** button hides the panel and leaves only the gauges and the controls;
+* **Title bar**: drag it to move the window. On the right, round buttons:
+  * **collapse** hides the panel and leaves only the gauges and the controls;
   * the **pin** keeps Human Typer on top of other windows (blue when on);
   * minimize and close.
   Position, pin and collapsed state are remembered.
@@ -29,11 +31,14 @@ A small dark widget (about 440 x 560) with its own title bar:
   | **Timing** | estimated time; time left while typing; actual typing time when done |
   | **Settings** | gear icon |
 
-* **Panel** for the selected tab: a header row, then collapsible groups (click a group's header).
-* **Status line**: state and message, with progress (or the hotkeys when idle).
-* **Toolbar**: paste, open a text file and clear on the left, then the **Enter** switch
-  (blue when on: press Enter after the last character); **Stop** and the main
-  **Start / Pause / Resume** button on the right. Hover any icon for a tooltip.
+* **Panel** (a rounded card) for the selected tab. On the Text tab its header holds the
+  character count and the **paste**, **open a text file** and **clear** buttons; the other tabs
+  have collapsible groups (click a group's header).
+* **Status line**: state and message, with progress (or the hotkeys when idle; hover them for
+  what each does).
+* **Controls**: the **Enter** switch on the left (blue when on: press Enter after the last
+  character), the round **Stop** and the main **Start / Pause / Resume** button on the right.
+  Hover any button for a tooltip.
 
 ## Use
 
@@ -47,8 +52,8 @@ A small dark widget (about 440 x 560) with its own title bar:
 While it types, the text greys out what's done and highlights the next character, and the
 gauges count along. Collapsed and pinned, it makes a small always-visible control strip.
 
-To send what it typed (a chat message, a search, a form), turn on the **Enter** button next to
-Stop before you start. After the last character it waits a moment, as if reading the text over, and
+To send what it typed (a chat message, a search, a form), turn on the **Enter** button at the
+bottom left before you start. After the last character it waits a moment, as if reading the text over, and
 presses plain Enter in the same field, even with *Line breaks: Shift+Enter* and even while you work
 in another window. Spaces and line breaks at the very end of the text are left out, so it never
 sends an empty line first.
@@ -92,7 +97,7 @@ Choose *Pause* to get the old behaviour: typing pauses as soon as another window
 | | Line breaks | Enter, or Shift+Enter for chat apps where Enter sends. |
 | | Tab characters | Tab key, or 4 spaces (in browsers Tab jumps to the next field). |
 | | Skip indentation | Drops leading spaces/tabs after line breaks, for editors that auto-indent. |
-| | Press Enter when done | Off by default. One plain Enter after the last character (to send a chat message); same as the **Enter** button in the toolbar. Its short pause doesn't count toward the WPM. |
+| | Press Enter when done | Off by default. One plain Enter after the last character (to send a chat message); same as the **Enter** button at the bottom left. Its short pause doesn't count toward the WPM. |
 | | Countdown after Start | Seconds to click into the target after pressing Start (0–10). |
 | | When I switch windows | **Keep typing** (default): the text keeps going into the field you started in while you work elsewhere (see above). **Pause**: typing pauses as soon as another window becomes active. |
 | | Minimize while typing / keep on top | Window behaviour; *keep on top* is the same as the pin. |

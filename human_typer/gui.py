@@ -35,7 +35,6 @@ FONT = "Segoe UI" if IS_WINDOWS else None
 # palette
 BG = "#1C2039"          # window, title bar, tab strip, toolbar
 PANEL = "#262B4C"       # active tab and the content panel
-HEADER = "#2D3358"      # table header row
 FIELD = "#1F2341"       # text box, dropdowns, inputs
 LINE = "#363C66"        # borders and separators
 HOVER = "#323966"
@@ -50,6 +49,11 @@ AMBER = "#F2A93B"
 RED = "#F0625F"
 OFF_BG = "#343A60"
 OFF_TEXT = "#7A82A6"
+TIP_BG = "#0F1226"
+# Colour keys for the see-through rounded corners (Windows draws key-coloured pixels as transparent).
+# Each is one blue step below the darkest colour around it, so no blend of the palette can hit it.
+KEY = "#1C2038"
+TIP_KEY = "#0F1225"
 
 STATUS_COLORS = {TYPING: GREEN, PAUSED: AMBER, DONE: ACCENT, ERROR: RED, STOPPED: FAINT, IDLE: FAINT}
 
@@ -73,8 +77,11 @@ TEXT_FILETYPES = [
     ("All files", "*.*"),
 ]
 MAX_FILE_CHARS = 2_000_000
-TAB_W, TAB_H = 102, 108
-PAGE_W, PAGE_H = 420, 300
+TAB_W, TAB_H, RING = 78, 84, 48   # gauge tabs and their rings
+PAGE_W, PAGE_H = 318, 222          # content of the rounded panel
+PAD = 12                           # window edge to content
+R_WINDOW, R_PANEL = 16, 14         # corner radii
+HINT_W = PAGE_W - 40               # wrap width of hints (room for the scrollbar)
 SS = 4  # supersampling for drawn images
 
 FONT_DIR = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
@@ -122,12 +129,23 @@ def glyph_png(glyph: str, color: str, px: int) -> Image.Image:
     return img
 
 
-@functools.lru_cache(maxsize=8)
-def square_png(color: str, px: int) -> Image.Image:
+@functools.lru_cache(maxsize=256)
+def button_png(px: int, fill: str | None, ring: str | None, kind: str, value: str, color: str,
+               icon_px: int) -> Image.Image:
+    """A round button: optional filled circle and outline, with a glyph or a stop square in the middle."""
     size = px * SS
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    inset = size * 0.22
-    ImageDraw.Draw(img).rounded_rectangle((inset, inset, size - inset, size - inset), radius=size * 0.08, fill=color)
+    draw = ImageDraw.Draw(img)
+    if fill or ring:
+        draw.ellipse((0, 0, size - 1, size - 1), fill=fill, outline=ring, width=SS if ring else 0)
+    if kind == "square":
+        half, center = icon_px * SS * 0.28, size / 2
+        draw.rounded_rectangle((center - half, center - half, center + half, center + half),
+                               radius=icon_px * SS * 0.08, fill=color)
+    else:
+        font = _icon_font(int(icon_px * SS * 0.9))
+        if font is not None:
+            _draw_centered(draw, size, value, font, color)
     return img
 
 
@@ -144,11 +162,11 @@ def logo_png(px: int) -> Image.Image:
 
 
 @functools.lru_cache(maxsize=512)
-def ring_png(per_mille: int, text: str, glyph: str, color: str, px: int = 62) -> Image.Image:
+def ring_png(per_mille: int, text: str, glyph: str, color: str, px: int = RING) -> Image.Image:
     size = px * SS
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    width = int(3.4 * SS)
+    width = int(3.0 * SS)
     pad = SS * 2
     box = (pad, pad, size - pad, size - pad)
     draw.ellipse(box, outline=TRACK, width=width)
@@ -198,6 +216,8 @@ def fmt_time_short(seconds: float) -> str:
 class Tooltip:
     """A small dark label under a widget after a short hover."""
 
+    _font = None
+
     def __init__(self, widget, text) -> None:
         self.widget = widget
         self.text = text  # string or callable
@@ -219,8 +239,19 @@ class Tooltip:
         tip = tk.Toplevel(self.widget)
         tip.overrideredirect(True)
         tip.attributes("-topmost", True)
-        tk.Label(tip, text=text, bg="#0F1226", fg=TEXT, font=(FONT or "TkDefaultFont", 9),
-                 padx=8, pady=4, bd=0).pack()
+        if IS_WINDOWS:  # rounded: the corners around the box are see-through
+            tip.configure(bg=TIP_KEY)
+            tip.attributes("-transparentcolor", TIP_KEY)
+            if Tooltip._font is None:
+                Tooltip._font = ctk.CTkFont(family=FONT, size=11)
+            box = ctk.CTkFrame(tip, fg_color=TIP_BG, bg_color=TIP_KEY, corner_radius=8, border_width=1,
+                               border_color=LINE)
+            box.pack()
+            ctk.CTkLabel(box, text=text, font=Tooltip._font, text_color=TEXT, fg_color=TIP_BG,
+                         height=18).pack(padx=10, pady=5)
+        else:
+            tk.Label(tip, text=text, bg=TIP_BG, fg=TEXT, font=(FONT or "TkDefaultFont", 9),
+                     padx=8, pady=4, bd=0).pack()
         tip.update_idletasks()
         x = self.widget.winfo_rootx() + self.widget.winfo_width() // 2 - tip.winfo_width() // 2
         y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
@@ -240,32 +271,32 @@ class RingTab(ctk.CTkFrame):
     """A tab that is a circular gauge with a name under it."""
 
     def __init__(self, master, app: "App", name: str, command, glyph: str = "") -> None:
-        super().__init__(master, width=TAB_W, height=TAB_H, corner_radius=8, fg_color=BG,
-                         background_corner_colors=(BG, BG, BG, BG))
+        super().__init__(master, width=TAB_W, height=TAB_H, corner_radius=12, fg_color=BG)
         self.glyph = glyph
         self.active = False
         self._shown = None
-        self.bar = ctk.CTkFrame(self, height=3, corner_radius=2, fg_color=BG)
-        self.bar.place(x=10, y=0, relwidth=0.8)
         first = ring_png(0, "", glyph, ACCENT)
-        self.image = ctk.CTkImage(light_image=first, dark_image=first, size=(62, 62))
-        self.ring = ctk.CTkLabel(self, text="", image=self.image, fg_color="transparent")
-        self.ring.place(relx=0.5, y=12, anchor="n")
-        self.label = ctk.CTkLabel(self, text=name, font=app.f_tab, text_color=MUTED, height=18)
-        self.label.place(relx=0.5, y=80, anchor="n")
-        for widget in (self, self.ring, self.label):
+        self.image = ctk.CTkImage(light_image=first, dark_image=first, size=(RING, RING))
+        self.ring = ctk.CTkLabel(self, text="", image=self.image, fg_color="transparent", width=RING, height=RING)
+        self.ring.place(relx=0.5, y=6, anchor="n")
+        self.label = ctk.CTkLabel(self, text=name, font=app.f_tab, text_color=MUTED, height=16)
+        self.label.place(relx=0.5, y=RING + 9, anchor="n")
+        self.bar = ctk.CTkFrame(self, width=18, height=3, corner_radius=2, fg_color=BG)
+        self.bar.place(relx=0.5, y=TAB_H - 7, anchor="n")
+        for widget in (self, self.ring, self.label, self.bar):
             widget.bind("<Button-1>", lambda _e: command(), add="+")
             widget.bind("<Enter>", lambda _e: self._hover(True), add="+")
             widget.bind("<Leave>", lambda _e: self._hover(False), add="+")
 
     def _hover(self, inside: bool) -> None:
         if not self.active:
-            self.configure(fg_color="#222747" if inside else BG)
+            color = "#232849" if inside else BG
+            self.configure(fg_color=color)
+            self.bar.configure(fg_color=color)
 
     def set_active(self, active: bool) -> None:
         self.active = active
-        bottom = PANEL if active else BG
-        self.configure(fg_color=PANEL if active else BG, background_corner_colors=(BG, BG, bottom, bottom))
+        self.configure(fg_color=PANEL if active else BG)
         self.bar.configure(fg_color=ACCENT if active else BG)
         self.label.configure(text_color=TEXT if active else MUTED)
 
@@ -278,14 +309,68 @@ class RingTab(ctk.CTkFrame):
         self.image.configure(light_image=img, dark_image=img)
 
 
+class IconButton(ctk.CTkLabel):
+    """A small round icon button drawn as one smooth image. (CTkButton pads its content by the
+    corner radius, so a round CTkButton comes out wider than it is tall.) Method names stay clear
+    of CTkLabel's own (_draw, _image...)."""
+
+    def __init__(self, master, px: int, glyph: str, command, *, icon_px: int = 14, color: str = MUTED,
+                 hover: str = HOVER, hover_color: str | None = None, ring: str | None = None) -> None:
+        self.px = px
+        self.command = command
+        self.look = dict(kind="glyph", value=glyph, color=color, icon_px=icon_px, fill=None, hover=hover,
+                         hover_color=hover_color, ring=ring)
+        self.enabled = True
+        self.inside = False
+        self._icon_shown = None
+        self._icon_image = ctk.CTkImage(light_image=self._look_image(), dark_image=self._look_image(), size=(px, px))
+        super().__init__(master, text="", image=self._icon_image, width=px, height=px, fg_color="transparent",
+                         corner_radius=0)
+        self.bind("<Enter>", lambda _e: self._hover(True), add="+")
+        self.bind("<Leave>", lambda _e: self._hover(False), add="+")
+        self.bind("<Button-1>", self._click, add="+")
+
+    def set_look(self, **changes) -> None:
+        self.look.update(changes)
+        self._repaint()
+
+    def set_enabled(self, enabled: bool) -> None:
+        if enabled != self.enabled:
+            self.enabled = enabled
+            self._repaint()
+
+    def _hover(self, inside: bool) -> None:
+        self.inside = inside
+        self._repaint()
+
+    def _click(self, _event=None) -> None:
+        if self.enabled:
+            self.command()
+
+    def _look_image(self) -> Image.Image:
+        look = self.look
+        fill, color = look["fill"], look["color"]
+        if not self.enabled:
+            color = OFF_TEXT if look["kind"] == "glyph" else color
+        elif self.inside:
+            fill, color = look["hover"] or fill, look["hover_color"] or color
+        return button_png(self.px, fill, look["ring"], look["kind"], look["value"], color, look["icon_px"])
+
+    def _repaint(self) -> None:
+        img = self._look_image()
+        if img is not self._icon_shown:
+            self._icon_shown = img
+            self._icon_image.configure(light_image=img, dark_image=img)
+
+
 class Group:
     """A collapsible group of rows, like 'Processes with high RAM usage ▾'."""
 
     def __init__(self, app: "App", parent, title: str) -> None:
         self.app = app
         self.open = True
-        self.head = ctk.CTkFrame(parent, fg_color="transparent", height=28)
-        self.head.pack(fill="x", padx=12, pady=(12, 0))
+        self.head = ctk.CTkFrame(parent, fg_color="transparent", height=26)
+        self.head.pack(fill="x", padx=(8, 4), pady=(10, 0))
         self.head.grid_columnconfigure(1, weight=1)
         label = ctk.CTkLabel(self.head, text=title, font=app.f_group, text_color=TEXT, height=22)
         label.grid(row=0, column=0, sticky="w")
@@ -316,18 +401,19 @@ class App(ctk.CTk):
         self._defaults = settings_mod.Settings()
         ctk.set_appearance_mode("Dark")
         ctk.set_default_color_theme("blue")
-        super().__init__(fg_color=BG)
+        super().__init__(fg_color=KEY if IS_WINDOWS else BG)
+        if IS_WINDOWS:  # rounded window: what lies outside the shell's corners is see-through
+            self.wm_attributes("-transparentcolor", KEY)
         self.title(APP_NAME)
         self.resizable(False, False)
 
-        self.f_title = ctk.CTkFont(family=FONT, size=13, weight="bold")
-        self.f_tab = ctk.CTkFont(family=FONT, size=12)
-        self.f_head = ctk.CTkFont(family=FONT, size=12)
+        self.f_title = ctk.CTkFont(family=FONT, size=12, weight="bold")
+        self.f_tab = ctk.CTkFont(family=FONT, size=11)
         self.f_group = ctk.CTkFont(family=FONT, size=12, weight="bold")
-        self.f_row = ctk.CTkFont(family=FONT, size=13)
+        self.f_row = ctk.CTkFont(family=FONT, size=12)
         self.f_small = ctk.CTkFont(family=FONT, size=11)
-        self.f_text = ctk.CTkFont(family=FONT, size=13)
-        self.f_button = ctk.CTkFont(family=FONT, size=13, weight="bold")
+        self.f_text = ctk.CTkFont(family=FONT, size=12)
+        self.f_button = ctk.CTkFont(family=FONT, size=12, weight="bold")
 
         self.backend = create_backend()
         self.engine = TypingEngine(self.backend)
@@ -384,7 +470,7 @@ class App(ctk.CTk):
     def _build(self) -> None:
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
-        self.shell = ctk.CTkFrame(self, fg_color=BG, corner_radius=0, border_width=1, border_color=LINE)
+        self.shell = ctk.CTkFrame(self, fg_color=BG, corner_radius=R_WINDOW, border_width=1, border_color=LINE)
         self.shell.grid(row=0, column=0, sticky="nsew")
         self.shell.grid_columnconfigure(0, weight=1)
         self._build_titlebar()
@@ -393,40 +479,34 @@ class App(ctk.CTk):
         self._build_status()
         self._build_toolbar()
 
-    def _title_button(self, parent, glyph, command, tip, outline=False, danger=False) -> ctk.CTkButton:
-        button = ctk.CTkButton(
-            parent, text="", image=self.icon(glyph, MUTED, 13), width=28, height=28, corner_radius=14,
-            fg_color="transparent", hover_color="#C4413F" if danger else HOVER,
-            border_width=1 if outline else 0, border_color=LINE, command=command,
-        )
+    def _title_button(self, parent, glyph, command, tip, danger=False) -> IconButton:
+        button = IconButton(parent, 26, glyph, command, icon_px=12, hover="#C4413F" if danger else HOVER,
+                            hover_color="#FFFFFF" if danger else None)
         Tooltip(button, tip)
         return button
 
     def _build_titlebar(self) -> None:
-        bar = ctk.CTkFrame(self.shell, fg_color=BG, corner_radius=0, height=44)
-        bar.grid(row=0, column=0, sticky="ew", padx=2, pady=(2, 0))
+        # inset from the shell's edge so the bar's square corners stay inside the rounded window
+        bar = ctk.CTkFrame(self.shell, fg_color=BG, corner_radius=0, height=38)
+        bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(5, 0))
         bar.grid_columnconfigure(2, weight=1)
-        logo = ctk.CTkLabel(bar, text="", image=self._image("logo", logo_png(22), 22), width=22)
-        logo.grid(row=0, column=0, padx=(12, 8), pady=8)
+        logo = ctk.CTkLabel(bar, text="", image=self._image("logo", logo_png(20), 20), width=20)
+        logo.grid(row=0, column=0, padx=(4, 8), pady=6)
         title = ctk.CTkLabel(bar, text=APP_NAME, font=self.f_title, text_color=TEXT)
         title.grid(row=0, column=1, sticky="w")
         self.compact_btn = self._title_button(
             bar, G_UP, self._toggle_compact,
             lambda: "Show settings and text" if self.cfg.compact else "Compact: gauges and controls only",
-            outline=True,
         )
-        self.compact_btn.grid(row=0, column=3, padx=(0, 6))
+        self.compact_btn.grid(row=0, column=3, padx=(0, 2))
         self.pin_btn = self._title_button(
             bar, G_PIN, self._toggle_pin,
             lambda: "Unpin (stop keeping on top)" if self.cfg.always_on_top else "Pin: keep on top of other windows",
         )
         self.pin_btn.grid(row=0, column=4, padx=(0, 2))
-        column = 5
         if IS_WINDOWS:
             self._title_button(bar, G_MIN, self._minimize, "Minimize").grid(row=0, column=5, padx=(0, 2))
             self._title_button(bar, G_CLOSE, self._on_close, "Close", danger=True).grid(row=0, column=6)
-            column = 7
-        ctk.CTkFrame(bar, width=8, height=1, fg_color="transparent").grid(row=0, column=column)
         for widget in (bar, logo, title):
             widget.bind("<ButtonPress-1>", self._drag_start, add="+")
             widget.bind("<B1-Motion>", self._drag_move, add="+")
@@ -434,118 +514,109 @@ class App(ctk.CTk):
 
     def _build_tabs(self) -> None:
         strip = ctk.CTkFrame(self.shell, fg_color=BG, corner_radius=0)
-        strip.grid(row=1, column=0, sticky="w", padx=12, pady=(2, 0))
+        strip.grid(row=1, column=0, sticky="w", padx=PAD, pady=(2, 0))
         self.tabs: dict[str, RingTab] = {}
         specs = (("text", "Text", ""), ("speed", "Speed", ""), ("timing", "Timing", ""),
                  ("settings", "Settings", G_SETTINGS))
         for i, (key, name, glyph) in enumerate(specs):
             tab = RingTab(strip, self, name, lambda k=key: self._select_tab(k), glyph)
-            tab.grid(row=0, column=i, padx=(0 if i == 0 else 4, 0))
+            tab.grid(row=0, column=i, padx=(0 if i == 0 else 6, 0))
             self.tabs[key] = tab
         self.tabs["settings"].set_value(0, "")
 
     def _build_panel(self) -> None:
-        self.panel = ctk.CTkFrame(self.shell, fg_color=PANEL, corner_radius=8,
-                                  background_corner_colors=(PANEL, PANEL, BG, BG))
-        self.panel.grid(row=2, column=0, sticky="w", padx=12)
+        self.panel = ctk.CTkFrame(self.shell, fg_color=PANEL, corner_radius=R_PANEL)
+        self.panel.grid(row=2, column=0, sticky="w", padx=PAD, pady=(8, 0))
         self.pages: dict[str, ctk.CTkFrame] = {}
         for key in ("text", "speed", "timing", "settings"):
             page = ctk.CTkFrame(self.panel, fg_color=PANEL, corner_radius=0, width=PAGE_W, height=PAGE_H)
             page.pack_propagate(False)
             self.pages[key] = page
         self._build_text_page(self.pages["text"])
-        self._build_speed_page(self._scroll_page(self.pages["speed"], "Speed", "Value"))
-        self._build_timing_page(self._scroll_page(self.pages["timing"], "Timing", "Value"))
-        self._build_settings_page(self._scroll_page(self.pages["settings"], "Setting", "Value"))
+        self._build_speed_page(self._scroll_page(self.pages["speed"]))
+        self._build_timing_page(self._scroll_page(self.pages["timing"]))
+        self._build_settings_page(self._scroll_page(self.pages["settings"]))
 
-    def _table_header(self, page, left: str, right: str) -> ctk.CTkLabel:
-        row = ctk.CTkFrame(page, fg_color=HEADER, corner_radius=0, height=30)
-        row.pack(fill="x")
-        row.pack_propagate(False)
-        ctk.CTkFrame(row, width=1, height=16, fg_color=LINE, corner_radius=0).pack(side="right", padx=(0, 18))
-        value = ctk.CTkLabel(row, text=right, font=self.f_head, text_color=MUTED, width=96, anchor="w")
-        value.pack(side="right")
-        ctk.CTkFrame(row, width=1, height=16, fg_color=LINE, corner_radius=0).pack(side="right", padx=(0, 10))
-        ctk.CTkLabel(row, text=left, font=self.f_head, text_color=MUTED, anchor="w").pack(side="left", padx=12)
-        return value
-
-    def _scroll_page(self, page, left: str, right: str) -> ctk.CTkScrollableFrame:
-        self._table_header(page, left, right)
+    def _scroll_page(self, page) -> ctk.CTkScrollableFrame:
         frame = ctk.CTkScrollableFrame(
             page, fg_color=PANEL, corner_radius=0, scrollbar_button_color="#3E4673",
             scrollbar_button_hover_color="#4D5688",
         )
-        frame.pack(fill="both", expand=True, pady=(0, 8))
+        frame.pack(fill="both", expand=True)
         return frame
 
     def _build_text_page(self, page) -> None:
-        self.text_count = self._table_header(page, "Text to type", "0 chars")
+        head = ctk.CTkFrame(page, fg_color="transparent")
+        head.pack(fill="x", padx=(6, 0))
+        head.grid_columnconfigure(2, weight=1)
+        ctk.CTkLabel(head, text="Text to type", font=self.f_group, text_color=TEXT, height=28).grid(
+            row=0, column=0, sticky="w")
+        self.text_count = ctk.CTkLabel(head, text="0 chars", font=self.f_small, text_color=MUTED, height=28)
+        self.text_count.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        self.tool_buttons = [
+            self._tool_button(head, G_PASTE, self._paste, "Paste from the clipboard"),
+            self._tool_button(head, G_OPEN, self._open_file, "Open a text file"),
+            self._tool_button(head, G_CLEAR, self._clear, "Clear the text"),
+        ]
+        for i, button in enumerate(self.tool_buttons):
+            button.grid(row=0, column=3 + i, padx=(2, 0))
+        # the info line goes in first, at the bottom, so the text box can't push it out of the page
+        self.info = ctk.CTkLabel(page, text="", font=self.f_small, text_color=MUTED, anchor="w",
+                                 justify="left", wraplength=PAGE_W - 12, height=18)
+        self.info.pack(side="bottom", fill="x", padx=6)
         self.textbox = ctk.CTkTextbox(
-            page, wrap="word", font=self.f_text, undo=True, fg_color=FIELD, text_color=TEXT,
-            border_width=1, border_color=LINE, corner_radius=6, scrollbar_button_color="#3E4673",
+            page, wrap="word", font=self.f_text, undo=True, fg_color=FIELD, text_color=TEXT, height=60,
+            border_width=1, border_color=LINE, corner_radius=10, scrollbar_button_color="#3E4673",
             scrollbar_button_hover_color="#4D5688",
         )
-        self.textbox.pack(fill="both", expand=True, padx=10, pady=(10, 6))
+        self.textbox.pack(fill="both", expand=True, pady=(4, 4))
         self.textbox.bind("<<Modified>>", self._on_text_modified)
         self.textbox.tag_config("typed", foreground=FAINT)
         self.textbox.tag_config("next", background="#2E4E8A")
-        self.info = ctk.CTkLabel(page, text="", font=self.f_small, text_color=MUTED, anchor="w",
-                                 justify="left", wraplength=392, height=18)
-        self.info.pack(fill="x", padx=12, pady=(0, 10))
 
     def _build_status(self) -> None:
-        bar = ctk.CTkFrame(self.shell, fg_color=BG, corner_radius=0, height=40)
-        bar.grid(row=3, column=0, sticky="ew", padx=14, pady=(6, 0))
+        bar = ctk.CTkFrame(self.shell, fg_color=BG, corner_radius=0, height=36)
+        bar.grid(row=3, column=0, sticky="ew", padx=PAD + 4, pady=(6, 0))
         bar.grid_propagate(False)
         bar.grid_columnconfigure(1, weight=1)
         bar.grid_rowconfigure(0, weight=1)
-        self.dot = ctk.CTkLabel(bar, text="●", font=ctk.CTkFont(family=FONT, size=12), text_color=FAINT, width=14)
+        self.dot = ctk.CTkLabel(bar, text="\u25cf", font=ctk.CTkFont(family=FONT, size=11), text_color=FAINT,
+                                width=12)
         self.dot.grid(row=0, column=0, sticky="w", padx=(0, 6))
         self.status = ctk.CTkLabel(bar, text="", font=self.f_small, text_color=TEXT, anchor="w",
-                                   justify="left", wraplength=290)
+                                   justify="left", wraplength=252)
         self.status.grid(row=0, column=1, sticky="w")
         self.stats = ctk.CTkLabel(bar, text="", font=self.f_small, text_color=MUTED, anchor="e")
-        self.stats.grid(row=0, column=2, sticky="e")
+        self.stats.grid(row=0, column=2, sticky="e", padx=(6, 0))
+        Tooltip(self.stats, lambda: f"{self.cfg.hotkey_start} start  \u00b7  {self.cfg.hotkey_pause} pause / resume"
+                                    f"  \u00b7  {self.cfg.hotkey_stop} stop (in any app)")
 
-    def _tool_button(self, parent, glyph, command, tip) -> ctk.CTkButton:
-        button = ctk.CTkButton(
-            parent, text="", image=self.icon(glyph, MUTED, 17), width=34, height=34, corner_radius=6,
-            fg_color="transparent", hover_color=HOVER, command=command,
-        )
+    def _tool_button(self, parent, glyph, command, tip) -> IconButton:
+        button = IconButton(parent, 28, glyph, command, icon_px=15)
         Tooltip(button, tip)
         return button
 
     def _build_toolbar(self) -> None:
         bar = ctk.CTkFrame(self.shell, fg_color=BG, corner_radius=0)
-        bar.grid(row=4, column=0, sticky="ew", padx=10, pady=(2, 12))
-        bar.grid_columnconfigure(3, weight=1)
-        self.tool_buttons = [
-            self._tool_button(bar, G_PASTE, self._paste, "Paste from the clipboard"),
-            self._tool_button(bar, G_OPEN, self._open_file, "Open a text file"),
-            self._tool_button(bar, G_CLEAR, self._clear, "Clear the text"),
-        ]
-        for i, button in enumerate(self.tool_buttons):
-            button.grid(row=0, column=i, padx=(0, 2))
+        bar.grid(row=4, column=0, sticky="ew", padx=PAD, pady=(4, PAD))
+        bar.grid_columnconfigure(1, weight=1)
         self.enter_btn = ctk.CTkButton(
-            bar, text="Enter", width=74, height=34, corner_radius=6, font=self.f_row, compound="left",
+            bar, text="Enter", width=84, height=36, corner_radius=18, font=self.f_row, compound="left",
             border_width=1, command=self._toggle_enter_at_end,
         )
-        self.enter_btn.grid(row=0, column=3, sticky="w", padx=(6, 0))
+        self.enter_btn.grid(row=0, column=0, sticky="w")
         Tooltip(self.enter_btn, self._enter_tip)
         self._refresh_enter_btn()
-        self.stop_btn = ctk.CTkButton(
-            bar, text="", image=self._image(f"stop-{OFF_TEXT}", square_png(OFF_TEXT, 16), 16), width=36,
-            height=34, corner_radius=6, fg_color="transparent", hover_color="#4A2A3F", border_width=1,
-            border_color=LINE, command=self.engine.stop,
-        )
-        self.stop_btn.grid(row=0, column=4, padx=(0, 8))
+        self.stop_btn = IconButton(bar, 36, "", self.engine.stop, icon_px=16, hover="#4A2A3F", ring=LINE)
+        self.stop_btn.set_look(kind="square", color=OFF_TEXT)
+        self.stop_btn.grid(row=0, column=2, padx=(0, 8))
         Tooltip(self.stop_btn, lambda: f"Stop ({self.cfg.hotkey_stop})")
         self.main_btn = ctk.CTkButton(
-            bar, text="Start", image=self.icon(G_PLAY, "#FFFFFF", 13), compound="left", width=122,
-            height=34, corner_radius=6, font=self.f_button, fg_color=ACCENT, hover_color=ACCENT_DARK,
+            bar, text="Start", image=self.icon(G_PLAY, "#FFFFFF", 12), compound="left", width=124,
+            height=36, corner_radius=18, font=self.f_button, fg_color=ACCENT, hover_color=ACCENT_DARK,
             text_color="#FFFFFF", text_color_disabled=OFF_TEXT, command=self._main_action,
         )
-        self.main_btn.grid(row=0, column=5)
+        self.main_btn.grid(row=0, column=3)
         Tooltip(self.main_btn, self._main_tip)
 
     # ----- rows ----------------------------------------------------------------------------------
@@ -566,19 +637,19 @@ class App(ctk.CTk):
 
     def _row(self, parent, pady=(9, 0)) -> ctk.CTkFrame:
         row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", padx=(14, 10), pady=pady)
+        row.pack(fill="x", padx=(10, 6), pady=pady)
         row.grid_columnconfigure(0, weight=1)
         return row
 
     def _hint(self, parent, text: str) -> None:
         ctk.CTkLabel(parent, text=text, font=self.f_small, text_color=MUTED, anchor="w", justify="left",
-                     wraplength=360).pack(fill="x", padx=(14, 10), pady=(3, 0))
+                     wraplength=HINT_W).pack(fill="x", padx=(10, 6), pady=(2, 0))
 
     def _slider_row(self, parent, title, key, low, high, step, fmt) -> ctk.CTkSlider:
         row = self._row(parent)
         ctk.CTkLabel(row, text=title, font=self.f_row, text_color=TEXT, anchor="w", height=22).grid(
             row=0, column=0, sticky="w")
-        value = ctk.CTkLabel(row, text="", font=self.f_row, text_color=TEXT, anchor="w", width=96, height=22)
+        value = ctk.CTkLabel(row, text="", font=self.f_row, text_color=TEXT, anchor="e", width=70, height=22)
         value.grid(row=0, column=1, sticky="e")
         var = self._var(key)
         slider = ctk.CTkSlider(
@@ -602,7 +673,7 @@ class App(ctk.CTk):
         row = self._row(parent)
         box = ctk.CTkCheckBox(
             row, text=text, variable=self._var(key), onvalue=True, offvalue=False, font=self.f_row,
-            text_color=TEXT, checkbox_width=18, checkbox_height=18, corner_radius=4, border_width=2,
+            text_color=TEXT, checkbox_width=18, checkbox_height=18, corner_radius=6, border_width=2,
             border_color="#5A6290", fg_color=ACCENT, hover_color=ACCENT_DARK, checkmark_color="#FFFFFF",
         )
         box.grid(row=0, column=0, sticky="w")
@@ -614,7 +685,7 @@ class App(ctk.CTk):
         labels = dict(options)
         values = {label: value for value, label in options}
         menu = ctk.CTkOptionMenu(
-            row, values=[label for _, label in options], width=130, height=28, corner_radius=6,
+            row, values=[label for _, label in options], width=112, height=26, corner_radius=13,
             font=self.f_row, dropdown_font=self.f_row, fg_color=FIELD, button_color=FIELD,
             button_hover_color=HOVER, text_color=TEXT, dropdown_fg_color="#2A3052",
             dropdown_hover_color=HOVER, dropdown_text_color=TEXT,
@@ -629,14 +700,14 @@ class App(ctk.CTk):
     def _build_speed_page(self, p) -> None:
         self._slider_row(p, "Words per minute", "wpm", 10, 250, 1, lambda v: f"{v:.0f} WPM")
         self.presets = ctk.CTkSegmentedButton(
-            p, values=[f"{name} {wpm}" for name, wpm in PRESETS], font=self.f_small, height=28,
+            p, values=[name for name, _ in PRESETS], font=self.f_small, height=28,
             fg_color=FIELD, selected_color=ACCENT, selected_hover_color=ACCENT_DARK,
-            unselected_color=FIELD, unselected_hover_color=HOVER, text_color=TEXT, corner_radius=6,
+            unselected_color=FIELD, unselected_hover_color=HOVER, text_color=TEXT, corner_radius=14,
             command=self._preset,
         )
-        self.presets.pack(fill="x", padx=(14, 10), pady=(10, 0))
-        self._hint(p, "Overall speed, pauses and corrections included. Most people type 35–60 WPM, "
-                      "fast typists 70–90.")
+        self.presets.pack(fill="x", padx=(10, 6), pady=(10, 0))
+        self._hint(p, "Presets: slow 35, average 55, fast 80, expert 110 WPM. Overall speed, pauses and "
+                      "corrections included; most people type 35–60 WPM.")
         self.vars["wpm"].trace_add("write", lambda *_: self._refresh_presets())
         self._refresh_presets()
         group = Group(self, p, "Rhythm")
@@ -676,7 +747,7 @@ class App(ctk.CTk):
         self._check_row(group.body, "Skip indentation after line breaks", "skip_indent")
         self._check_row(group.body, "Press Enter when done", "enter_at_end")
         self._hint(group.body, "One plain Enter after the last character, e.g. to send a chat message. "
-                               "Also the Enter button next to Start.")
+                               "Also the Enter button at the bottom left.")
 
         group = Group(self, p, "Start and safety")
         self._slider_row(group.body, "Countdown after Start", "start_delay_s", 0, 10, 1, lambda v: f"{v:.0f} s")
@@ -697,20 +768,20 @@ class App(ctk.CTk):
             ctk.CTkLabel(row, text=hk.ACTION_LABELS[action], font=self.f_row, text_color=TEXT,
                          anchor="w").grid(row=0, column=0, sticky="w")
             button = ctk.CTkButton(
-                row, text="", width=130, height=28, corner_radius=6, font=self.f_button,
+                row, text="", width=104, height=26, corner_radius=13, font=self.f_button,
                 fg_color=FIELD, hover_color=HOVER, border_width=1, border_color=LINE, text_color=TEXT,
                 command=lambda a=action: self._begin_capture(a),
             )
             button.grid(row=0, column=1, sticky="e")
             self.hotkey_buttons[action] = button
         self.hotkey_status = ctk.CTkLabel(group.body, text="", font=self.f_small, anchor="w",
-                                          justify="left", wraplength=360)
-        self.hotkey_status.pack(fill="x", padx=(14, 10), pady=(8, 0))
+                                          justify="left", wraplength=HINT_W)
+        self.hotkey_status.pack(fill="x", padx=(10, 6), pady=(8, 0))
         row = self._row(group.body, pady=(8, 12))
         ctk.CTkLabel(row, text="Click a hotkey, then press the new keys.", font=self.f_small,
                      text_color=MUTED, anchor="w").grid(row=0, column=0, sticky="w")
         ctk.CTkButton(
-            row, text="Reset", width=130, height=28, corner_radius=6, font=self.f_row,
+            row, text="Reset", width=104, height=26, corner_radius=13, font=self.f_row,
             fg_color="transparent", hover_color=HOVER, border_width=1, border_color=LINE,
             text_color=TEXT, command=self._reset_hotkeys,
         ).grid(row=0, column=1, sticky="e")
@@ -731,7 +802,7 @@ class App(ctk.CTk):
 
         hwnd = self._hwnd()
         win32.make_app_window(hwnd)  # keep a taskbar button and Alt+Tab entry
-        win32.round_corners(hwnd)
+        win32.square_dwm_corners(hwnd)  # the window draws its own, rounder corners
         self.withdraw()
         self.after(30, self._show_window)
 
@@ -804,7 +875,7 @@ class App(ctk.CTk):
         self._tab = key
         for name, page in self.pages.items():
             if name == key:
-                page.pack(padx=0, pady=(0, 8))
+                page.pack(padx=6, pady=6)
             else:
                 page.pack_forget()
         if expand and self.cfg.compact:
@@ -822,10 +893,8 @@ class App(ctk.CTk):
     def _apply_topmost(self) -> None:
         pinned = bool(self.cfg.always_on_top)
         self.attributes("-topmost", pinned)
-        self.pin_btn.configure(
-            image=self.icon(G_PINNED if pinned else G_PIN, ACCENT if pinned else MUTED, 13),
-            fg_color="#28406E" if pinned else "transparent",
-        )
+        self.pin_btn.set_look(value=G_PINNED if pinned else G_PIN, color=ACCENT if pinned else MUTED,
+                              fill="#28406E" if pinned else None, hover="#34508A" if pinned else HOVER)
 
     def _toggle_enter_at_end(self) -> None:
         self._var("enter_at_end").set(not self.cfg.enter_at_end)
@@ -853,7 +922,7 @@ class App(ctk.CTk):
             self.panel.grid_remove()
         else:
             self.panel.grid()
-        self.compact_btn.configure(image=self.icon(G_DOWN if self.cfg.compact else G_UP, MUTED, 13))
+        self.compact_btn.set_look(value=G_DOWN if self.cfg.compact else G_UP)
         self._refresh_tabs()
         self._fit_window()
 
@@ -899,10 +968,10 @@ class App(ctk.CTk):
             wpm = int(round(float(self.vars["wpm"].get())))
         except (tk.TclError, ValueError):
             return
-        self.presets.set(next((f"{name} {value}" for name, value in PRESETS if value == wpm), ""))
+        self.presets.set(next((name for name, value in PRESETS if value == wpm), ""))
 
     def _preset(self, label: str) -> None:
-        self.vars["wpm"].set(int(label.split()[-1]))
+        self.vars["wpm"].set(dict(PRESETS)[label])
 
     def _refresh_typo_state(self) -> None:
         self.typo_slider.configure(state="normal" if self.cfg.typos else "disabled",
@@ -1112,7 +1181,7 @@ class App(ctk.CTk):
         if this_run:
             stats = f"{snap.pos:,} / {snap.total_units:,}"
         else:
-            stats = f"{self.cfg.hotkey_start} start · {self.cfg.hotkey_pause} pause · {self.cfg.hotkey_stop} stop"
+            stats = f"{self.cfg.hotkey_start} · {self.cfg.hotkey_pause} · {self.cfg.hotkey_stop}"
         self._set(self.stats, "stats", text=stats)
 
         # gauges
@@ -1146,21 +1215,20 @@ class App(ctk.CTk):
         busy = state in BUSY_STATES
         self._last_state = state
         if state == PAUSED:
-            self.main_btn.configure(text="Resume", image=self.icon(G_PLAY, "#FFFFFF", 13), state="normal",
+            self.main_btn.configure(text="Resume", image=self.icon(G_PLAY, "#FFFFFF", 12), state="normal",
                                     fg_color=ACCENT, hover_color=ACCENT_DARK)
         elif busy:
             ready = state != PREPARING
-            self.main_btn.configure(text="Pause", image=self.icon(G_PAUSE, "#FFFFFF" if ready else OFF_TEXT, 13),
+            self.main_btn.configure(text="Pause", image=self.icon(G_PAUSE, "#FFFFFF" if ready else OFF_TEXT, 12),
                                     state="normal" if ready else "disabled",
                                     fg_color=AMBER if ready else OFF_BG, hover_color="#D9922C")
         else:
-            self.main_btn.configure(text="Start", image=self.icon(G_PLAY, "#FFFFFF", 13), state="normal",
+            self.main_btn.configure(text="Start", image=self.icon(G_PLAY, "#FFFFFF", 12), state="normal",
                                     fg_color=ACCENT, hover_color=ACCENT_DARK)
-        stop_color = RED if busy else OFF_TEXT
-        self.stop_btn.configure(state="normal" if busy else "disabled",
-                                image=self._image(f"stop-{stop_color}", square_png(stop_color, 16), 16))
+        self.stop_btn.set_look(color=RED if busy else OFF_TEXT)
+        self.stop_btn.set_enabled(busy)
         for button in self.tool_buttons:
-            button.configure(state="disabled" if busy else "normal")
+            button.set_enabled(not busy)
         self.enter_btn.configure(state="disabled" if busy else "normal")
         if was_busy and not busy:
             self.textbox.configure(state="normal")
