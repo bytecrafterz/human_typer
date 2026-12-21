@@ -59,12 +59,13 @@ G_MIN, G_CLOSE, G_UP, G_DOWN = "\ue921", "\ue8bb", "\ue70e", "\ue70d"
 G_PASTE, G_OPEN, G_CLEAR, G_SETTINGS = "\ue77f", "\ue8e5", "\ue75c", "\ue713"
 G_PLAY, G_PAUSE = "\uf5b0", "\uf8ae"
 G_CHEV_OPEN, G_CHEV_CLOSED = "\ue96e", "\ue970"
+G_RETURN = "\ue751"
 
 PRESETS = (("Slow", 35), ("Average", 55), ("Fast", 80), ("Expert", 110))
 ESTIMATE_KEYS = frozenset({
     "wpm", "variation_pct", "drift_pct", "word_pause_ms", "comma_pause_ms", "sentence_pause_ms",
     "paragraph_pause_ms", "thinking_pct", "thinking_max_s", "typos", "typo_pct",
-    "newline_mode", "tab_mode", "skip_indent",
+    "newline_mode", "tab_mode", "skip_indent", "enter_at_end",
 })
 TEXT_FILETYPES = [
     ("Text files", "*.txt *.md *.csv *.json *.html *.htm *.xml *.yml *.yaml *.ini *.log *.py *.js *.ts "
@@ -525,6 +526,13 @@ class App(ctk.CTk):
         ]
         for i, button in enumerate(self.tool_buttons):
             button.grid(row=0, column=i, padx=(0, 2))
+        self.enter_btn = ctk.CTkButton(
+            bar, text="Enter", width=74, height=34, corner_radius=6, font=self.f_row, compound="left",
+            border_width=1, command=self._toggle_enter_at_end,
+        )
+        self.enter_btn.grid(row=0, column=3, sticky="w", padx=(6, 0))
+        Tooltip(self.enter_btn, self._enter_tip)
+        self._refresh_enter_btn()
         self.stop_btn = ctk.CTkButton(
             bar, text="", image=self._image(f"stop-{OFF_TEXT}", square_png(OFF_TEXT, 16), 16), width=36,
             height=34, corner_radius=6, fg_color="transparent", hover_color="#4A2A3F", border_width=1,
@@ -666,6 +674,9 @@ class App(ctk.CTk):
                          (("enter", "Enter"), ("shift_enter", "Shift+Enter")))
         self._option_row(group.body, "Tab characters", "tab_mode", (("tab", "Tab key"), ("spaces", "4 spaces")))
         self._check_row(group.body, "Skip indentation after line breaks", "skip_indent")
+        self._check_row(group.body, "Press Enter when done", "enter_at_end")
+        self._hint(group.body, "One plain Enter after the last character, e.g. to send a chat message. "
+                               "Also the Enter button next to Start.")
 
         group = Group(self, p, "Start and safety")
         self._slider_row(group.body, "Countdown after Start", "start_delay_s", 0, 10, 1, lambda v: f"{v:.0f} s")
@@ -816,6 +827,24 @@ class App(ctk.CTk):
             fg_color="#28406E" if pinned else "transparent",
         )
 
+    def _toggle_enter_at_end(self) -> None:
+        self._var("enter_at_end").set(not self.cfg.enter_at_end)
+
+    def _enter_tip(self) -> str:
+        state = "ON" if self.cfg.enter_at_end else "off"
+        if self.engine.busy:
+            return f"Press Enter when done: {state} (change it before the next Start)"
+        return f"Press Enter when done: {state} (click to switch)"
+
+    def _refresh_enter_btn(self) -> None:
+        on = self.cfg.enter_at_end
+        color = "#FFFFFF" if on else MUTED
+        self.enter_btn.configure(
+            image=self.icon(G_RETURN, color, 14), text_color=color, text_color_disabled=color,
+            fg_color="#2E4E8A" if on else "transparent", hover_color="#3A5C9C" if on else HOVER,
+            border_color=ACCENT if on else LINE,
+        )
+
     def _toggle_compact(self) -> None:
         self._set_setting("compact", not self.cfg.compact)
 
@@ -853,6 +882,8 @@ class App(ctk.CTk):
             self._apply_compact()
         elif key == "typos":
             self._refresh_typo_state()
+        elif key == "enter_at_end":
+            self._refresh_enter_btn()
 
     def _schedule_save(self) -> None:
         if self._save_job:
@@ -1092,7 +1123,8 @@ class App(ctk.CTk):
         if measured and state in (TYPING, PAUSED):
             wpm, color = snap.live_wpm, ACCENT
         elif this_run and state == DONE and snap.active_seconds > 0:
-            wpm, color = snap.pos / 5.0 / (snap.active_seconds / 60.0), GREEN
+            seconds = snap.typed_seconds or snap.active_seconds
+            wpm, color = snap.pos / 5.0 / (seconds / 60.0), GREEN
         else:
             wpm, color = float(self.cfg.wpm), ACCENT
         self.tabs["speed"].set_value(wpm / 200, f"{wpm:.0f}", color)
@@ -1129,6 +1161,7 @@ class App(ctk.CTk):
                                 image=self._image(f"stop-{stop_color}", square_png(stop_color, 16), 16))
         for button in self.tool_buttons:
             button.configure(state="disabled" if busy else "normal")
+        self.enter_btn.configure(state="disabled" if busy else "normal")
         if was_busy and not busy:
             self.textbox.configure(state="normal")
             if self._minimized_by_us:

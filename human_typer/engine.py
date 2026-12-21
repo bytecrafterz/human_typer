@@ -63,6 +63,7 @@ class Snapshot:
     steps_done: int = 0
     total_steps: int = 0
     active_seconds: float = 0.0  # time spent typing, pauses excluded
+    typed_seconds: float = 0.0   # active time when the last character went in (0 until then)
     remaining_seconds: float = 0.0
     countdown: int = 0
     target_title: str = ""
@@ -74,9 +75,10 @@ class Snapshot:
 
     @property
     def live_wpm(self) -> float:
-        if self.active_seconds < 2.0:
+        seconds = self.typed_seconds or self.active_seconds  # not slowed by the final Enter's pause
+        if seconds < 2.0:
             return 0.0
-        return self.pos / 5.0 / (self.active_seconds / 60.0)
+        return self.pos / 5.0 / (seconds / 60.0)
 
 
 class _Stop(Exception):
@@ -473,6 +475,8 @@ class TypingEngine:
                         self._snap.pos = step.pos
                         self._snap.steps_done = idx
                         self._snap.remaining_seconds = plan.remaining_after(idx)
+                        if idx == plan.text_steps:
+                            self._snap.typed_seconds = self._active_seconds()
                 except _Pause:
                     self._end_active()
                     backend.release_all()
@@ -483,12 +487,13 @@ class TypingEngine:
                         first_delay = countdown if source == "button" else 0.0
                         need_target = True
             self._end_active()
-            active = self._active_seconds()
+            active = self._snap.typed_seconds or self._active_seconds()
             wpm = len(plan.units) / 5.0 / (active / 60.0) if active > 0 else 0.0
+            sent = ", then Enter" if plan.final_enter else ""
             self._update(
                 state=DONE,
                 remaining_seconds=0.0,
-                message=f"Done: {len(plan.units):,} characters in {fmt_duration(active)} ({wpm:.0f} WPM).",
+                message=f"Done: {len(plan.units):,} characters in {fmt_duration(active)} ({wpm:.0f} WPM){sent}.",
             )
         except _Stop:
             self._end_active()

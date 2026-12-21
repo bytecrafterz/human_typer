@@ -132,9 +132,9 @@ def wait_until(predicate, timeout=6.0):
     raise AssertionError("timed out")
 
 
-def start(sim, keep=True, text=TEXT_TO_TYPE):
+def start(sim, keep=True, text=TEXT_TO_TYPE, options=None):
     engine = TypingEngine(sim)
-    assert engine.start(text, FAST, TextOptions(), countdown=0, keep_target=keep, seed=3)
+    assert engine.start(text, FAST, options or TextOptions(), countdown=0, keep_target=keep, seed=3)
     wait_until(lambda: engine.snapshot().state == TYPING)
     return engine
 
@@ -155,6 +155,18 @@ def test_keeps_typing_into_the_field_while_you_work_elsewhere():
     assert sim.text(OTHER) == ""               # nothing in the window the user works in
     assert "front" in sim.routes and "background" in sim.routes
     assert sim.activations >= 1
+
+
+def test_final_enter_goes_into_the_chosen_field_too():
+    sim = SimWindows()
+    engine = start(sim, options=TextOptions(newline_mode="shift_enter", enter_at_end=True))
+    typed_some(engine, 10)
+    sim.switch_to(OTHER)
+    wait_until(lambda: engine.snapshot().state in (DONE, ERROR))
+    assert engine.snapshot().state == DONE
+    assert sim.text(TARGET) == TEXT_TO_TYPE + "\n"   # sent in the chosen field
+    assert sim.text(OTHER) == ""
+    assert sim.routes[-1] == "background"
 
 
 def test_shows_background_typing_in_the_status():

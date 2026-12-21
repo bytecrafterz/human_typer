@@ -81,6 +81,7 @@ class TextOptions:
     tab_mode: str = "tab"         # "tab" or "spaces"
     tab_width: int = 4
     skip_indent: bool = False     # drop indentation after line breaks (editors that auto-indent)
+    enter_at_end: bool = False    # press Enter once the text is typed (to send a chat message)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,12 +109,28 @@ class Plan:
     total_time: float
     target_wpm: float
     speed_scale: float
+    final_enter: bool = False  # the last step is the Enter pressed after the text (not part of it)
+
+    @property
+    def text_steps(self) -> int:
+        """Steps that type the text itself, without the final Enter."""
+        return len(self.steps) - (1 if self.final_enter else 0)
+
+    @property
+    def text_time(self) -> float:
+        """Seconds until the last character of the text is typed (the final Enter left out)."""
+        n = self.text_steps
+        if n <= 0:
+            return 0.0
+        if n == len(self.steps):
+            return self.total_time
+        return self.elapsed_at[n - 1] + self.steps[n - 1].hold
 
     @property
     def effective_wpm(self) -> float:
-        if self.total_time <= 0:
+        if self.text_time <= 0:
             return 0.0
-        return len(self.units) / CHARS_PER_WORD / (self.total_time / 60.0)
+        return len(self.units) / CHARS_PER_WORD / (self.text_time / 60.0)
 
     def remaining_after(self, steps_done: int) -> float:
         if steps_done <= 0:
@@ -159,6 +176,9 @@ def prepare_units(text: str, options: TextOptions | None = None) -> list[Unit]:
             continue  # invisible control characters would act as shortcuts in the target app
         units.append(Unit(g, end))
         line_start = False
+    if opts.enter_at_end:
+        while units and units[-1].text in (" ", "\t", "\n"):
+            units.pop()  # the final Enter replaces trailing line breaks; trailing spaces go too
     return units
 
 
@@ -225,6 +245,7 @@ class _Builder:
         self.keys: list[float] = []    # rhythm part of each interval (gets scaled)
         self.pauses: list[float] = []  # pause part of each interval (kept as is)
         self.pos: list[int] = []
+        self.tail = 0                  # steps at the end left out of the speed calibration
 
     def vary(self, mean: float, sigma: float = 0.35) -> float:
         """Log-normal sample with the given mean."""
@@ -336,13 +357,15 @@ class _Builder:
             return Plan(units, [], [], 0.0, wpm, 1.0)
         self.keys[0] = 0.0     # the first key goes as soon as typing starts
         self.pauses[0] = 0.0
-        key_sum = sum(self.keys)
-        pause_sum = sum(self.pauses)
+        body = m - self.tail
+        key_sum = sum(self.keys[:body])
+        pause_sum = sum(self.pauses[:body])
         target = len(units) * self.nominal * self.rng.uniform(0.97, 1.03)
         scale = (target - pause_sum) / key_sum if key_sum > 0 else 1.0
         scale = _clamp(scale, MIN_SCALE, MAX_SCALE)
         delays = [0.0] + [
-            max(MIN_DELAY, k * scale + p) for k, p in zip(self.keys[1:], self.pauses[1:])
+            max(MIN_DELAY, k * (scale if i < body else 1.0) + p)
+            for i, (k, p) in enumerate(zip(self.keys[1:], self.pauses[1:]), start=1)
         ]
         hold_mean = 0.065 + 0.12 * min(self.nominal, 0.3)
         steps: list[Step] = []
@@ -354,7 +377,7 @@ class _Builder:
             hold = max(0.008, min(self.vary(hold_mean, 0.25), 0.6 * nxt))
             steps.append(Step(self.kinds[idx], self.values[idx], delays[idx], hold, self.pos[idx]))
             elapsed.append(t)
-        return Plan(units, steps, elapsed, t + steps[-1].hold, wpm, scale)
+        return Plan(units, steps, elapsed, t + steps[-1].hold, wpm, scale, final_enter=self.tail > 0)
 
 
 def plan_units(
@@ -381,6 +404,11 @@ def plan_units(
             builder.type_unit(u, prev, pause, i + 1)
             i += 1
         prev = units[i - 1].text
+    if options.enter_at_end and n:
+        # a moment to look the text over, then plain Enter (also with Shift+Enter line breaks)
+        look = builder.vary(max(0.35, profile.sentence_pause_ms / 1000.0))
+        builder.press(KEY, "enter", char_factor(prev, "\n"), look, n)
+        builder.tail = 1  # the WPM setting is about the text; this Enter comes on top
     return builder.finish(units, wpm)
 
 

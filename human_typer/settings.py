@@ -54,6 +54,7 @@ class Settings:
     newline_mode: str = "enter"
     tab_mode: str = "tab"
     skip_indent: bool = False
+    enter_at_end: bool = False    # press Enter after the last character
     start_delay_s: int = 3
     away_mode: str = "keep"       # when you switch windows: keep typing into the field, or pause
     minimize_on_start: bool = False
@@ -87,6 +88,7 @@ class Settings:
             newline_mode=self.newline_mode,
             tab_mode=self.tab_mode,
             skip_indent=self.skip_indent,
+            enter_at_end=self.enter_at_end,
         )
 
 

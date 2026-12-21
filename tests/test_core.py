@@ -110,6 +110,27 @@ def test_newline_and_tab_keys():
     ]
 
 
+def test_enter_at_end():
+    options = TextOptions(newline_mode="shift_enter", enter_at_end=True)
+    plan = build_plan("Hi there\nsee you\n\n  ", TypingProfile(), options, random.Random(1))
+    # trailing line breaks and spaces give way to one plain Enter, even with Shift+Enter line breaks
+    assert "".join(u.text for u in plan.units) == "Hi there\nsee you"
+    assert [(s.kind, s.value) for s in plan.steps[-2:]] == [(TEXT, "u"), (KEY, "enter")]
+    assert replay(plan) == "Hi there\nsee you\n"
+    assert plan.final_enter and plan.text_steps == len(plan.steps) - 1
+    assert plan.steps[-1].pos == len(plan.units)
+    assert plan.steps[-1].delay > 0.2              # a short look at the text before sending
+    off = build_plan("Hi there\n", TypingProfile(), TextOptions(), random.Random(1))
+    assert replay(off) == "Hi there\n" and not off.final_enter
+    assert build_plan(" \n ", TypingProfile(), TextOptions(enter_at_end=True)).steps == []
+    # the Enter comes on top of the typing speed instead of speeding the text up
+    for wpm in (40, 90):
+        plan = build_plan("ok, see you tomorrow at nine", TypingProfile(wpm=wpm),
+                          TextOptions(enter_at_end=True), random.Random(2))
+        assert plan.effective_wpm == pytest.approx(wpm, rel=0.05)
+        assert plan.total_time > plan.text_time
+
+
 PROSE = (
     "Most of the time we write in short bursts, stopping now and then to think about what comes "
     "next. A sentence or two flows out quickly, then the hands rest while the mind catches up. "
@@ -215,6 +236,7 @@ def test_settings_roundtrip_and_cleanup(tmp_path):
     assert loaded.wpm == 250 and loaded.newline_mode == "enter" and loaded.typos is True
     path.write_text("not json", encoding="utf-8")
     assert settings_mod.load(path) == settings_mod.Settings()
+    assert settings_mod.Settings(enter_at_end=True).text_options().enter_at_end is True
     profile = settings_mod.Settings(variation_pct=50, typo_pct=4).profile()
     assert profile.variability == 0.5 and profile.typo_rate == 0.04
 
@@ -242,6 +264,19 @@ def test_engine_types_everything():
     assert backend.text == text
     assert snap.pos == snap.total_units == len(prepare_units(text))
     assert "Done" in snap.message
+
+
+def test_engine_presses_enter_when_done():
+    backend = RecordingBackend()
+    engine = TypingEngine(backend)
+    profile = TypingProfile(wpm=900, sentence_pause_ms=0, paragraph_pause_ms=0, word_pause_ms=0,
+                            thinking_chance=0)
+    assert engine.start("See you soon!\n", profile, TextOptions(enter_at_end=True), countdown=0, seed=5)
+    snap = wait_for(engine, {DONE})
+    assert backend.text == "See you soon!\n"
+    assert [e[1:] for e in backend.events[-2:]] == [("text", "!"), ("key", "enter")]
+    assert "then Enter" in snap.message
+    assert 0 < snap.typed_seconds < snap.active_seconds
 
 
 def test_engine_pause_resume_stop():

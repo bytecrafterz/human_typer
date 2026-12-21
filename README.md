@@ -31,7 +31,8 @@ A small dark widget (about 440 x 560) with its own title bar:
 
 * **Panel** for the selected tab: a header row, then collapsible groups (click a group's header).
 * **Status line**: state and message, with progress (or the hotkeys when idle).
-* **Toolbar**: paste, open a text file and clear on the left; **Stop** and the main
+* **Toolbar**: paste, open a text file and clear on the left, then the **Enter** switch
+  (blue when on: press Enter after the last character); **Stop** and the main
   **Start / Pause / Resume** button on the right. Hover any icon for a tooltip.
 
 ## Use
@@ -45,6 +46,12 @@ A small dark widget (about 440 x 560) with its own title bar:
 
 While it types, the text greys out what's done and highlights the next character, and the
 gauges count along. Collapsed and pinned, it makes a small always-visible control strip.
+
+To send what it typed (a chat message, a search, a form), turn on the **Enter** button next to
+Stop before you start. After the last character it waits a moment, as if reading the text over, and
+presses plain Enter in the same field, even with *Line breaks: Shift+Enter* and even while you work
+in another window. Spaces and line breaks at the very end of the text are left out, so it never
+sends an empty line first.
 
 ## Working in other windows while it types
 
@@ -85,6 +92,7 @@ Choose *Pause* to get the old behaviour: typing pauses as soon as another window
 | | Line breaks | Enter, or Shift+Enter for chat apps where Enter sends. |
 | | Tab characters | Tab key, or 4 spaces (in browsers Tab jumps to the next field). |
 | | Skip indentation | Drops leading spaces/tabs after line breaks, for editors that auto-indent. |
+| | Press Enter when done | Off by default. One plain Enter after the last character (to send a chat message); same as the **Enter** button in the toolbar. Its short pause doesn't count toward the WPM. |
 | | Countdown after Start | Seconds to click into the target after pressing Start (0–10). |
 | | When I switch windows | **Keep typing** (default): the text keeps going into the field you started in while you work elsewhere (see above). **Pause**: typing pauses as soon as another window becomes active. |
 | | Minimize while typing / keep on top | Window behaviour; *keep on top* is the same as the pin. |
@@ -162,7 +170,7 @@ tests/test_core.py        planner, hotkeys, settings, engine
 tests/test_background.py  keep typing while you work elsewhere (simulated windows)
 ```
 
-Tests: `.venv\Scripts\python -m pytest -q` (56 tests: graphemes, plan reproduces the text with and
-without typos, WPM calibration, rhythm statistics, hotkeys, settings, engine pause/resume/stop,
+Tests: `.venv\Scripts\python -m pytest -q` (59 tests: graphemes, plan reproduces the text with and
+without typos, WPM calibration, rhythm statistics, Enter when done, hotkeys, settings, engine pause/resume/stop,
 background typing and every wait: other app, minimized, covered, locked, other tab, same app,
 closed window).
