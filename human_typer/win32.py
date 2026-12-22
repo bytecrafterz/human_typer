@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import os
 from ctypes import wintypes
+from typing import NamedTuple
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -12,6 +14,7 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 ULONG_PTR = ctypes.c_size_t
 
 INPUT_KEYBOARD = 1
+KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 EXTRA_INFO = 0x48545950  # "HTYP": marks keystrokes sent by this app
@@ -137,8 +140,8 @@ def unicode_event(code_unit: int, up: bool) -> INPUT:
     return _key(0, code_unit, KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0))
 
 
-def vk_event(vk: int, scan: int, up: bool) -> INPUT:
-    return _key(vk, scan, KEYEVENTF_KEYUP if up else 0)
+def vk_event(vk: int, scan: int, up: bool, extended: bool = False) -> INPUT:
+    return _key(vk, scan, (KEYEVENTF_KEYUP if up else 0) | (KEYEVENTF_EXTENDEDKEY if extended else 0))
 
 
 def send(events: list[INPUT]) -> None:
@@ -196,6 +199,11 @@ def foreground_layout() -> int:
     return user32.GetKeyboardLayout(thread) or 0
 
 
+def thread_layout(thread: int) -> int:
+    """The keyboard layout a window's thread uses (each app can have its own)."""
+    return user32.GetKeyboardLayout(thread) or 0
+
+
 def caps_lock_on() -> bool:
     return bool(user32.GetKeyState(VK_CAPITAL) & 1)
 
@@ -206,31 +214,168 @@ def modifiers_down() -> bool:
     )
 
 
-def vk_for_char(ch: str, hkl: int) -> tuple[int, int, bool] | None:
-    """(vk, scan, needs_shift) if `ch` is one plain key press on this layout.
+# ----- which keys a person presses for a character ----------------------------------------
+#
+# On a Spanish or Portuguese keyboard ñ and ç have their own key, á is typed as the ´ dead key
+# and then a, and @ or € need AltGr. key_strokes() finds those keys on the target's layout.
+# Windows' own composition table comes from the layout's DLL (KbdLayerDescriptor); ToUnicodeEx
+# is only ever called with flag 4, which leaves the keyboard state alone, so a dead key the
+# user has pressed is never disturbed.
 
-    Returns None for characters that need AltGr/Ctrl, dead keys (which would merge
-    with the next character) and anything the layout doesn't produce exactly.
-    """
+SHIFT, CTRL, ALT = 1, 2, 4  # VkKeyScan's modifier bits; AltGr is CTRL | ALT
+ALTGR = CTRL | ALT
+
+
+class Stroke(NamedTuple):
+    """One key press: the key, the modifiers held around it, and what it makes: the
+    character, or for a dead key the accent it leaves pending for the next key."""
+
+    vk: int
+    scan: int
+    mods: int
+    char: str
+    dead: bool = False
+
+
+class ModifierKey(NamedTuple):
+    bit: int
+    vk: int          # what window messages carry (VK_SHIFT, VK_CONTROL, VK_MENU)
+    input_vk: int    # what SendInput presses (AltGr is the right Alt key)
+    scan: int
+    extended: bool
+
+
+MODIFIER_KEYS = (
+    ModifierKey(SHIFT, VK_SHIFT, VK_SHIFT, 0x2A, False),
+    ModifierKey(CTRL, VK_CONTROL, VK_CONTROL, 0x1D, False),   # AltGr's Ctrl is the left one
+    ModifierKey(ALT, VK_MENU, 0xA5, 0x38, True),              # 0xA5 = VK_RMENU, AltGr
+)
+
+
+def modifier_keys(mods: int) -> tuple[ModifierKey, ...]:
+    """The modifier keys to hold for `mods`, in the order they go down."""
+    return tuple(m for m in MODIFIER_KEYS if mods & m.bit)
+
+
+def _translate(vk: int, scan: int, mods: int, hkl: int) -> tuple[int, str]:
+    """What the key makes with these modifiers: (1, char) for a character, (-1, accent)
+    for a dead key, (0 or more, ...) otherwise."""
+    state = (ctypes.c_ubyte * 256)()
+    for m in modifier_keys(mods):
+        state[m.vk] = 0x80
+    buf = ctypes.create_unicode_buffer(8)
+    # flag 4: leave the keyboard state alone (no dead key consumed or left pending)
+    produced = user32.ToUnicodeEx(vk, scan, state, buf, len(buf), 4, hkl)
+    return produced, buf[0] if produced < 0 else buf.value[:max(produced, 0)]
+
+
+@functools.lru_cache(maxsize=4096)
+def _direct_key(ch: str, hkl: int) -> Stroke | None:
+    """The one key (maybe with Shift and/or AltGr) that types `ch`, if there is one."""
     if len(ch) != 1 or ord(ch) > 0xFFFF:
         return None  # emoji and other characters beyond one UTF-16 unit have no key
     res = user32.VkKeyScanExW(ch, hkl)
     if res == -1:
         return None
     vk = res & 0xFF
-    shift_state = (res >> 8) & 0xFF
-    if vk in (0xFF, VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE) or shift_state & ~1:
-        return None
+    mods = (res >> 8) & 0xFF
+    if vk in (0xFF, VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE) or mods not in (0, SHIFT, ALTGR, SHIFT | ALTGR):
+        return None  # Ctrl-only or Alt-only combinations are shortcuts, not characters
     scan = user32.MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, hkl)
-    state = (ctypes.c_ubyte * 256)()
-    if shift_state & 1:
-        state[VK_SHIFT] = 0x80
-    buf = ctypes.create_unicode_buffer(8)
-    # flag 4: don't touch the keyboard state (no dead key left pending)
-    produced = user32.ToUnicodeEx(vk, scan, state, buf, len(buf), 4, hkl)
-    if produced != 1 or buf.value[:1] != ch:
+    if _translate(vk, scan, mods, hkl) != (1, ch):
+        return None  # a dead key, or the layout makes something else
+    return Stroke(vk, scan, mods, ch)
+
+
+class DEADKEY(ctypes.Structure):
+    _fields_ = (("dwBoth", wintypes.DWORD), ("wchComposed", ctypes.c_ushort), ("uFlags", ctypes.c_ushort))
+
+
+def _layout_file(hkl: int) -> str | None:
+    """Path of the keyboard layout's DLL (KBDSP.DLL for Spanish...)."""
+    import winreg
+
+    device = (hkl >> 16) & 0xFFFF
+    base = r"SYSTEM\CurrentControlSet\Control\Keyboard Layouts"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as root:
+            klid = f"{device:08X}"
+            if device & 0xF000 == 0xF000:  # a layout variant: look its "Layout Id" up
+                klid, i = None, 0
+                while klid is None:
+                    name = winreg.EnumKey(root, i)
+                    i += 1
+                    with winreg.OpenKey(root, name) as key:
+                        try:
+                            if int(winreg.QueryValueEx(key, "Layout Id")[0], 16) == device & 0x0FFF:
+                                klid = name
+                        except (OSError, ValueError):
+                            pass
+            with winreg.OpenKey(root, klid) as key:
+                file = winreg.QueryValueEx(key, "Layout File")[0]
+    except OSError:
         return None
-    return vk, scan, bool(shift_state & 1)
+    path = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", file)
+    return path if os.path.isfile(path) else None
+
+
+@functools.lru_cache(maxsize=16)
+def _compositions(hkl: int) -> dict[str, tuple[str, str]]:
+    """composed character -> (accent, base) from the layout's dead-key table: "á" -> ("´", "a")."""
+    path = _layout_file(hkl)
+    if not path or ctypes.sizeof(ctypes.c_void_p) != 8:
+        return {}
+    try:
+        descriptor = ctypes.WinDLL(path).KbdLayerDescriptor
+    except (OSError, AttributeError):
+        return {}
+    descriptor.argtypes = ()
+    descriptor.restype = ctypes.c_void_p
+    tables = descriptor()
+    if not tables:
+        return {}
+    entry = ctypes.c_void_p.from_address(tables + 16).value  # KBDTABLES.pDeadKey
+    found: dict[str, tuple[str, str]] = {}
+    while entry:
+        dead = DEADKEY.from_address(entry)
+        if not dead.dwBoth:
+            break
+        if not dead.uFlags & 1:  # DKF_DEAD: the result is itself a dead key, never typed
+            found.setdefault(chr(dead.wchComposed), (chr(dead.dwBoth >> 16), chr(dead.dwBoth & 0xFFFF)))
+        entry += ctypes.sizeof(DEADKEY)
+    return found
+
+
+@functools.lru_cache(maxsize=16)
+def _dead_keys(hkl: int) -> dict[str, Stroke]:
+    """accent -> the dead key that leaves it pending (the one with fewest modifiers)."""
+    found: dict[str, Stroke] = {}
+    for mods in (0, SHIFT, ALTGR, SHIFT | ALTGR):
+        for vk in range(1, 255):
+            scan = user32.MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, hkl)
+            if not scan:
+                continue
+            produced, accent = _translate(vk, scan, mods, hkl)
+            if produced < 0 and accent not in found:
+                found[accent] = Stroke(vk, scan, mods, accent, dead=True)
+    return found
+
+
+def key_strokes(ch: str, hkl: int) -> tuple[Stroke, ...] | None:
+    """The keys a person presses on this layout to type `ch`: one key, maybe with Shift or
+    AltGr, or a dead key and then a key (á = ´ then a; ~ alone = ~ then Space).
+    None if no key of the layout makes it (emoji, a letter of another alphabet...)."""
+    direct = _direct_key(ch, hkl)
+    if direct:
+        return (direct,)
+    pair = _compositions(hkl).get(ch)
+    if pair:
+        accent, base = pair
+        dead = _dead_keys(hkl).get(accent)
+        base_key = _direct_key(base, hkl)
+        if dead and base_key:
+            return dead, base_key._replace(char=ch)
+    return None
 
 
 # ----- borderless window helpers --------------------------------------------------------
@@ -281,7 +426,8 @@ def virtual_screen() -> tuple[int, int, int, int]:
 # one the user is working in, does not change.
 
 WM_ACTIVATE, WM_SETFOCUS, WM_KEYDOWN, WM_KEYUP, WM_CHAR = 0x0006, 0x0007, 0x0100, 0x0101, 0x0102
-VK_LSHIFT = 0xA0
+WM_DEADCHAR = 0x0103
+VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU = 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5
 SMTO_ABORTIFHUNG = 0x0002
 ERROR_ACCESS_DENIED, ERROR_TIMEOUT = 5, 1460
 
@@ -368,8 +514,15 @@ def send_message(hwnd: int, msg: int, wparam: int, lparam: int, timeout_ms: int 
     # ERROR_TIMEOUT / a hung app: the message stays queued and is handled once the app catches up
 
 
-def key_lparam(vk: int, up: bool) -> int:
-    lparam = 1 | (scan_code(vk) << 16)
+def key_lparam(vk: int, up: bool, scan: int | None = None, extended: bool = False, alt: bool = False) -> int:
+    """The lParam Windows gives a key message: repeat count 1, the key's scan code (browsers
+    turn it into KeyboardEvent.code: "KeyA", "ShiftLeft"...), the extended-key flag (right
+    Alt is "AltRight") and whether Alt (here: AltGr) is down."""
+    lparam = 1 | ((scan_code(vk) if scan is None else scan) << 16)
+    if extended:
+        lparam |= 1 << 24
+    if alt:
+        lparam |= 1 << 29
     return lparam | (0xC0000000 if up else 0)
 
 
@@ -394,33 +547,47 @@ def activate_in_thread(hwnd: int, focus: int | None = None) -> bool:
     return True
 
 
-class shift_held_in:
-    """Context manager: the target thread sees Shift as held (Shift+Enter in the background)."""
+class held_in:
+    """Context manager for one key press in the background: the target thread sees exactly
+    the modifiers `mods` (SHIFT, CTRL, ALTGR bits) as held, and Caps Lock off, so the key
+    reads the same in key down, key up and the character (Shift+Enter, Ctrl+Enter, capitals,
+    AltGr characters). Whatever the thread believed before comes back afterwards."""
 
-    def __init__(self, thread: int) -> None:
+    KEYS = {SHIFT: (VK_SHIFT, VK_LSHIFT), CTRL: (VK_CONTROL, VK_LCONTROL), ALT: (VK_MENU, VK_RMENU)}
+    CLEARED = (VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+               VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_CAPITAL)
+
+    def __init__(self, thread: int, mods: int = 0) -> None:
         self.thread = thread
+        self.mods = mods
         self.me = kernel32.GetCurrentThreadId()
         self.attached = False
-        self.saved = (0, 0)
+        self.saved = (ctypes.c_ubyte * 256)()
 
-    def __enter__(self) -> bool:
-        if not self.thread or self.thread == self.me:
-            return False
-        self.attached = bool(user32.AttachThreadInput(self.me, self.thread, True))
+    def __enter__(self) -> "held_in":
+        if self.thread and self.thread != self.me:
+            self.attached = bool(user32.AttachThreadInput(self.me, self.thread, True))
         if self.attached:
-            state = (ctypes.c_ubyte * 256)()
-            user32.GetKeyboardState(state)
-            self.saved = (state[VK_SHIFT], state[VK_LSHIFT])
-            state[VK_SHIFT] = state[VK_LSHIFT] = 0x80
-            user32.SetKeyboardState(state)
-        return self.attached
+            user32.GetKeyboardState(self.saved)
+            self.hold(self.mods)
+        return self
+
+    def hold(self, mods: int) -> None:
+        """Change which modifiers the thread sees as held (0: none)."""
+        if not self.attached:
+            return
+        state = (ctypes.c_ubyte * 256)(*self.saved)
+        for vk in self.CLEARED:
+            state[vk] = 0
+        for bit, vks in self.KEYS.items():
+            if mods & bit:
+                for vk in vks:
+                    state[vk] = 0x80
+        user32.SetKeyboardState(state)
 
     def __exit__(self, *exc) -> None:
         if self.attached:
-            state = (ctypes.c_ubyte * 256)()
-            user32.GetKeyboardState(state)
-            state[VK_SHIFT], state[VK_LSHIFT] = self.saved
-            user32.SetKeyboardState(state)
+            user32.SetKeyboardState(self.saved)
             user32.AttachThreadInput(self.me, self.thread, False)
 
 

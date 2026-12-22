@@ -130,7 +130,7 @@ class TypingEngine:
         countdown: float = 3.0,
         focus_guard: bool = True,
         keep_target: bool = False,
-        input_method: str = "unicode",
+        input_method: str = "keys",
         require_target: int | None = None,
         seed: int | None = None,
     ) -> bool:
@@ -459,9 +459,9 @@ class TypingEngine:
                     if route == BACKGROUND:
                         try:
                             if step.kind == TEXT:
-                                self._bg.type_text(step.value)
+                                self._bg.type_text(step.value, step.hold)
                             else:
-                                self._bg.press_key(step.value)
+                                self._bg.press_key(step.value, step.hold)
                         except BackgroundBlocked:
                             log.info("background typing refused by %r", self._typing_message)
                             self._bg, self._no_bg = None, "blocked"

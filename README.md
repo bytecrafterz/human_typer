@@ -54,7 +54,7 @@ gauges count along. Collapsed and pinned, it makes a small always-visible contro
 
 To send what it typed (a chat message, a search, a form), turn on the **Enter** button at the
 bottom left before you start. After the last character it waits a moment, as if reading the text over, and
-presses plain Enter in the same field, even with *Line breaks: Shift+Enter* and even while you work
+presses plain Enter in the same field, even with *Line breaks: Shift+Enter* or *Ctrl+Enter* and even while you work
 in another window. Spaces and line breaks at the very end of the text are left out, so it never
 sends an empty line first.
 
@@ -78,8 +78,9 @@ never into the window you're using. The status line says *"Typing into … in th
   * you're using **another window of the same app** (for example another window of the same
     browser profile).
 * Press **F7** during a wait to turn it into a normal pause.
-* Background typing always sends characters (the *Real keys* setting applies while the target
-  is in front).
+* *Send characters as* applies in the background too: with *Real keys* (the default) every key
+  arrives as key down, character and key up, with Shift or Ctrl pressed and released around it,
+  so web pages see the same keyboard events as when you type yourself.
 
 Choose *Pause* to get the old behaviour: typing pauses as soon as another window becomes active.
 
@@ -93,8 +94,8 @@ Choose *Pause* to get the old behaviour: typing pauses as soon as another window
 | Timing | Pauses before the next word | Between words / after commas / after sentences / new paragraph; each varies randomly around its value. |
 | | Thinking pauses | Chance per word of stopping to think, and the longest such pause. |
 | | Mistakes | Off by default. Hits a neighbouring key, swaps two letters or doubles one, notices a few keys later, backspaces and fixes it. Letters a-z only. |
-| Settings | Send characters as | **Unicode** (default) works with any layout and language, emoji included. **Real keys** presses the actual keys of the target's keyboard layout (for games, remote desktops, key-event-driven web apps) and falls back to Unicode for characters the layout lacks, for dead keys and when Caps Lock is on. |
-| | Line breaks | Enter, or Shift+Enter for chat apps where Enter sends. |
+| Settings | Send characters as | **Real keys** (default) presses the actual keys of the target window's keyboard layout the way a person does: Shift, AltGr (`@`, `€` on Spanish or Portuguese keyboards) and accent keys (á = ´ then a, ã = ~ then a). Apps and web pages get key down, the character and key up, with the right `key` and `code` (`KeyA`, `Digit1`, `Dead`, `AltGraph`…), in front and in the background. Characters the layout can't type (emoji; accented letters on a US layout) go as Unicode; in front also letters while Caps Lock is on. **Unicode** sends only the characters (a web page sees no key down or key up for letters): any language, and the one to use with Chinese or Japanese input. |
+| | Line breaks | Enter, Shift+Enter or Ctrl+Enter: whichever starts a new line in your app (Shift+ or Ctrl+Enter for chat apps where Enter sends). Ctrl+Enter only works where the app uses it, the same as when you press it yourself: plain browser text boxes ignore it, Gmail and Outlook send, Word adds a page break. |
 | | Tab characters | Tab key, or 4 spaces (in browsers Tab jumps to the next field). |
 | | Skip indentation | Drops leading spaces/tabs after line breaks, for editors that auto-indent. |
 | | Press Enter when done | Off by default. One plain Enter after the last character (to send a chat message); same as the **Enter** button at the bottom left. Its short pause doesn't count toward the WPM. |
@@ -125,10 +126,14 @@ The whole run is planned before the first key (`human_typer/planner.py`):
 * Finally all key intervals are scaled so the total time matches the chosen WPM.
 
 While the target is in front, keys go through `SendInput` like a real keyboard. Once you switch
-away, each character goes to the remembered field as a window message (key down, character,
-key up, in order). Chromium apps ignore keys while they think they're inactive, so they are
-first made the active window of **their own thread** (`AttachThreadInput` + `SetActiveWindow`);
-the foreground window you're working in doesn't change.
+away, each key goes to the remembered field as window messages (key down, character, key up, in
+order, with the key's scan code; an accent key sends `WM_DEADCHAR` like Windows does), and the
+field's thread is told that exactly the needed Shift, Ctrl or AltGr is held while it handles them.
+Which keys make a character comes from the layout itself: `VkKeyScanEx`/`ToUnicodeEx` (always
+with the flag that leaves the keyboard state alone) and the layout DLL's dead-key table
+(`KbdLayerDescriptor`). Chromium apps ignore keys while they think they're
+inactive, so they are first made the active window of **their own thread** (`AttachThreadInput`
++ `SetActiveWindow`); the foreground window you're working in doesn't change.
 
 User-perceived characters are sent as one keystroke: é written as e + accent, flags,
 skin-tone emoji, family emoji, keycaps, Hangul syllables.
@@ -149,8 +154,13 @@ skin-tone emoji, family emoji, keycaps, Hangul syllables.
   Human Typer as administrator too in that case.
 * Editors that auto-close brackets/quotes or auto-complete words will add their own characters;
   turn that off in the editor, or use *Skip indentation* for auto-indent.
-* Some games and remote-desktop clients ignore Unicode input: use *Real keys*.
+* Some games and remote-desktop clients ignore Unicode input: keep *Real keys*.
+* *Real keys* can only press keys the target window's keyboard layout has. For Spanish or
+  Portuguese text, switch that window to a Spanish, Portuguese or United States-International
+  layout (Win+Space) before starting; on a US layout accented letters go as Unicode.
 * With an IME active (Chinese/Japanese input), Unicode mode is the one to use.
+* Windows itself marks keys from `SendInput` as injected. Web pages and normal apps can't see
+  that mark, but low-level keyboard hooks can (anti-cheat, some exam and monitoring software).
 * macOS / Linux: the code has a `pynput` path (needs `pip install pynput`; on macOS allow
   Accessibility access), but it has only been tested on Windows. Background typing and the
   window checks are Windows-only.
@@ -175,7 +185,7 @@ tests/test_core.py        planner, hotkeys, settings, engine
 tests/test_background.py  keep typing while you work elsewhere (simulated windows)
 ```
 
-Tests: `.venv\Scripts\python -m pytest -q` (59 tests: graphemes, plan reproduces the text with and
+Tests: `.venv\Scripts\python -m pytest -q` (70 tests: graphemes, plan reproduces the text with and
 without typos, WPM calibration, rhythm statistics, Enter when done, hotkeys, settings, engine pause/resume/stop,
 background typing and every wait: other app, minimized, covered, locked, other tab, same app,
 closed window).

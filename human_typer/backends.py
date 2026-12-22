@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import sys
 import time
+import unicodedata
+
+
+def between_keys(hold: float) -> float:
+    """Pause between the two keys of one character: the dead key (´), then the letter."""
+    return 0.02 + hold * 0.9
 
 
 class InputError(RuntimeError):
@@ -11,7 +17,7 @@ class InputError(RuntimeError):
 
 
 class KeyboardBackend:
-    """Interface. `key` names: enter, shift+enter, tab, backspace."""
+    """Interface. `key` names: enter, shift+enter, ctrl+enter, tab, backspace."""
 
     name = "base"
     supports_focus = False  # can tell which window has the keyboard focus
@@ -85,10 +91,10 @@ class BackgroundTarget:
     def activate(self) -> bool:
         return True
 
-    def type_text(self, text: str) -> None:
+    def type_text(self, text: str, hold: float = 0.0) -> None:
         raise NotImplementedError
 
-    def press_key(self, key: str) -> None:
+    def press_key(self, key: str, hold: float = 0.0) -> None:
         raise NotImplementedError
 
 
@@ -97,14 +103,18 @@ class BackgroundBlocked(InputError):
 
 
 class WindowsBackgroundTarget(BackgroundTarget):
-    _KEYS = {"enter": (0x0D, "\r"), "shift+enter": (0x0D, "\r"), "tab": (0x09, "\t"), "backspace": (0x08, "\b")}
+    # key, and the character Windows makes of it (Ctrl+Enter gives a line feed, not a carriage return)
+    _KEYS = {"enter": (0x0D, "\r"), "shift+enter": (0x0D, "\r"), "ctrl+enter": (0x0D, "\n"),
+             "tab": (0x09, "\t"), "backspace": (0x08, "\b")}
 
-    def __init__(self, w, top: int) -> None:
+    def __init__(self, w, top: int, real_keys: bool = True) -> None:
         self.w = w
         self.top = top
         self.thread = w.window_thread(top)
         self.control: int | None = None
         self.kind = None
+        self.real_keys = real_keys  # "Send characters as: Real keys"
+        self._key_cache: dict[tuple[int, str], tuple | None] = {}
         self.remember_focus()
 
     @staticmethod
@@ -158,32 +168,66 @@ class WindowsBackgroundTarget(BackgroundTarget):
         except self.w.MessageBlocked:
             raise BackgroundBlocked("This app doesn't accept typing from outside while in the background.") from None
 
-    def type_text(self, text: str) -> None:
+    def type_text(self, text: str, hold: float = 0.0) -> None:
+        strokes = self._layout_keys(text) if self.real_keys else None
+        if strokes:
+            for i, stroke in enumerate(strokes):
+                if i:
+                    time.sleep(between_keys(hold))
+                self._stroke(stroke, hold)
+            return
+        # Unicode, or a character no key of the layout makes (emoji...): the character alone
         for unit in self.w.utf16_units(text):
             self._send(self.w.WM_CHAR, unit, 1)
+        time.sleep(hold)
 
-    def press_key(self, key: str) -> None:
+    def press_key(self, key: str, hold: float = 0.0) -> None:
         vk, char = self._KEYS[key]
-        w = self.w
-        if key == "shift+enter":
-            with w.shift_held_in(self.thread):
-                self._key(vk, char)
-        else:
-            self._key(vk, char)
+        modifier = key.split("+")[0] if "+" in key else ""
+        mods = {"": 0, "shift": self.w.SHIFT, "ctrl": self.w.CTRL}[modifier]
+        self._stroke(self.w.Stroke(vk, self.w.scan_code(vk), mods, char), hold)
 
-    def _key(self, vk: int, char: str) -> None:
-        # what a real key press delivers: key down, the character it makes, key up
+    def _layout_keys(self, text: str) -> tuple | None:
+        ch = unicodedata.normalize("NFC", text)  # é typed as e + accent is still one key press
+        hkl = self.w.thread_layout(self.thread)
+        key = (hkl, ch)
+        if key not in self._key_cache:
+            self._key_cache[key] = self.w.key_strokes(ch, hkl)
+        return self._key_cache[key]
+
+    def _stroke(self, stroke, hold: float) -> None:
+        """What a real key press delivers: its modifiers down (Shift, Ctrl, or for AltGr the
+        left Ctrl and right Alt together), key down, the character it makes (for a dead key the
+        accent it leaves pending), key up after `hold` seconds, then the modifiers up."""
         w = self.w
-        self._send(w.WM_KEYDOWN, vk, w.key_lparam(vk, False))
-        self._send(w.WM_CHAR, ord(char), w.key_lparam(vk, False))
-        self._send(w.WM_KEYUP, vk, w.key_lparam(vk, True))
+        lead = min(0.03, max(0.006, hold * 0.4))
+        mods = w.modifier_keys(stroke.mods)
+        alt = bool(stroke.mods & w.ALT)
+        with w.held_in(self.thread) as state:
+            down = 0
+            for m in mods:
+                down |= m.bit
+                state.hold(down)
+                self._send(w.WM_KEYDOWN, m.vk, w.key_lparam(m.vk, False, m.scan, m.extended, bool(down & w.ALT)))
+            if mods:
+                time.sleep(lead)
+            lparam = w.key_lparam(stroke.vk, False, stroke.scan, alt=alt)
+            self._send(w.WM_KEYDOWN, stroke.vk, lparam)
+            self._send(w.WM_DEADCHAR if stroke.dead else w.WM_CHAR, ord(stroke.char), lparam)
+            time.sleep(hold)
+            self._send(w.WM_KEYUP, stroke.vk, w.key_lparam(stroke.vk, True, stroke.scan, alt=alt))
+            if mods:
+                time.sleep(lead * 0.6)
+            for m in reversed(mods):
+                down &= ~m.bit
+                state.hold(down)
+                self._send(w.WM_KEYUP, m.vk, w.key_lparam(m.vk, True, m.scan, m.extended, bool(down & w.ALT)))
 
 
 class WindowsBackend(KeyboardBackend):
-    """SendInput. "unicode" sends characters directly and works with any keyboard
-    layout; "keys" presses the real keys of the target's layout where it can (some
-    games, remote desktops and key-event-driven web apps prefer that) and falls
-    back to unicode for everything else."""
+    """SendInput. "keys" presses the real keys of the target's layout, as a person would:
+    Shift, AltGr and dead keys (á = ´ then a) included; anything no key makes goes as
+    unicode. "unicode" sends the characters only and works with any layout or IME."""
 
     name = "windows"
     supports_focus = True
@@ -195,8 +239,8 @@ class WindowsBackend(KeyboardBackend):
 
         self.w = win32
         self.input_method = "unicode"
-        self._shift_down = False
-        self._vk_cache: dict[tuple[int, str], tuple[int, int, bool] | None] = {}
+        self._held: list = []  # modifier keys this backend pressed and hasn't released yet
+        self._key_cache: dict[tuple[int, str], tuple | None] = {}
 
     def set_input_method(self, method: str) -> None:
         self.input_method = "keys" if method == "keys" else "unicode"
@@ -208,11 +252,13 @@ class WindowsBackend(KeyboardBackend):
             raise InputError(str(exc)) from None
 
     def type_text(self, text: str, hold: float) -> None:
-        if self.input_method == "keys" and len(text) == 1 and ord(text) <= 0xFFFF:
-            mapping = self._layout_key(text)
-            if mapping:
-                self._tap_vk(*mapping, hold=hold)
-                return
+        strokes = self._layout_keys(text) if self.input_method == "keys" else None
+        if strokes:
+            for i, stroke in enumerate(strokes):
+                if i:
+                    time.sleep(between_keys(hold))
+                self._tap_vk(stroke.vk, stroke.scan, stroke.mods, hold=hold)
+            return
         units = self.w.utf16_units(text)
         if len(units) == 1:
             self._send([self.w.unicode_event(units[0], False)])
@@ -226,43 +272,46 @@ class WindowsBackend(KeyboardBackend):
         time.sleep(hold)
 
     def press_key(self, key: str, hold: float) -> None:
-        if key == "shift+enter":
-            vk, shift = self._NAMED_KEYS["enter"], True
-        else:
-            vk, shift = self._NAMED_KEYS[key], False
-        self._tap_vk(vk, self.w.scan_code(vk), shift, hold=hold)
+        modifier, _, name = key.rpartition("+")
+        vk = self._NAMED_KEYS[name]
+        mods = {"": 0, "shift": self.w.SHIFT, "ctrl": self.w.CTRL}[modifier]
+        self._tap_vk(vk, self.w.scan_code(vk), mods, hold=hold)
 
-    def _layout_key(self, ch: str) -> tuple[int, int, bool] | None:
-        if ch.isalpha() and self.w.caps_lock_on():
+    def _layout_keys(self, text: str) -> tuple | None:
+        ch = unicodedata.normalize("NFC", text)  # é typed as e + accent is still one key press
+        if any(c.isalpha() for c in ch) and self.w.caps_lock_on():
             return None  # Caps Lock would flip the case of real letter keys
         hkl = self.w.foreground_layout()
         key = (hkl, ch)
-        if key not in self._vk_cache:
-            self._vk_cache[key] = self.w.vk_for_char(ch, hkl)
-        return self._vk_cache[key]
+        if key not in self._key_cache:
+            self._key_cache[key] = self.w.key_strokes(ch, hkl)
+        return self._key_cache[key]
 
-    def _tap_vk(self, vk: int, scan: int, shift: bool, hold: float) -> None:
+    def _tap_vk(self, vk: int, scan: int, mods: int, hold: float) -> None:
+        """Tap a key with the modifiers `mods` held around it (SHIFT, CTRL, ALTGR bits; AltGr is
+        pressed as left Ctrl + right Alt, like the AltGr key itself)."""
         w = self.w
         lead = min(0.03, max(0.006, hold * 0.4))
-        if shift:
-            self._send([w.vk_event(w.VK_SHIFT, w.scan_code(w.VK_SHIFT), False)])
-            self._shift_down = True
+        keys = w.modifier_keys(mods)
+        if keys:
+            self._held = list(keys)  # first, so release_all also undoes a half-sent press
+            self._send([w.vk_event(m.input_vk, m.scan, False, m.extended) for m in keys])
             time.sleep(lead)
         try:
             self._send([w.vk_event(vk, scan, False)])
             time.sleep(hold)
             self._send([w.vk_event(vk, scan, True)])
         finally:
-            if shift:
+            if keys:
                 time.sleep(lead * 0.6)
                 self.release_all()
 
     def release_all(self) -> None:
-        if self._shift_down:
-            self._shift_down = False
+        if self._held:
+            keys, self._held = self._held, []
             w = self.w
             try:
-                w.send([w.vk_event(w.VK_SHIFT, w.scan_code(w.VK_SHIFT), True)])
+                w.send([w.vk_event(m.input_vk, m.scan, True, m.extended) for m in reversed(keys)])
             except w.InputBlocked:
                 pass
 
@@ -292,7 +341,7 @@ class WindowsBackend(KeyboardBackend):
         return self.w.screen_locked()
 
     def background_target(self, hwnd: int) -> BackgroundTarget | None:
-        return WindowsBackgroundTarget(self.w, hwnd) if hwnd else None
+        return WindowsBackgroundTarget(self.w, hwnd, real_keys=self.input_method == "keys") if hwnd else None
 
 
 class PynputBackend(KeyboardBackend):
@@ -320,16 +369,18 @@ class PynputBackend(KeyboardBackend):
 
     def press_key(self, key: str, hold: float) -> None:
         K = self._Key
-        target = {"enter": K.enter, "shift+enter": K.enter, "tab": K.tab, "backspace": K.backspace}[key]
-        if key == "shift+enter":
-            self._kb.press(K.shift)
+        modifier, _, name = key.rpartition("+")
+        target = {"enter": K.enter, "tab": K.tab, "backspace": K.backspace}[name]
+        held = {"": None, "shift": K.shift, "ctrl": K.ctrl}[modifier]
+        if held:
+            self._kb.press(held)
         try:
             self._kb.press(target)
             time.sleep(hold)
             self._kb.release(target)
         finally:
-            if key == "shift+enter":
-                self._kb.release(K.shift)
+            if held:
+                self._kb.release(held)
 
 
 class RecordingBackend(KeyboardBackend):
@@ -354,7 +405,7 @@ class RecordingBackend(KeyboardBackend):
         if key == "backspace":
             if self.screen:
                 self.screen.pop()
-        elif key in ("enter", "shift+enter"):
+        elif key in ("enter", "shift+enter", "ctrl+enter"):
             self.screen.append("\n")
         elif key == "tab":
             self.screen.append("\t")

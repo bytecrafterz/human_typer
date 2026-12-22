@@ -73,11 +73,14 @@ class TypingProfile:
     typo_rate: float = 0.02         # chance per letter
 
 
+NEWLINE_KEYS = {"enter": "enter", "shift_enter": "shift+enter", "ctrl_enter": "ctrl+enter"}
+
+
 @dataclass
 class TextOptions:
     """How special characters are sent."""
 
-    newline_mode: str = "enter"   # "enter" or "shift_enter" (chat apps where Enter sends)
+    newline_mode: str = "enter"   # "enter", "shift_enter" or "ctrl_enter" (chat apps where Enter sends)
     tab_mode: str = "tab"         # "tab" or "spaces"
     tab_width: int = 4
     skip_indent: bool = False     # drop indentation after line breaks (editors that auto-indent)
@@ -95,7 +98,7 @@ class Unit:
 @dataclass(slots=True)
 class Step:
     kind: str     # TEXT or KEY
-    value: str    # the character(s), or a key name: enter, shift+enter, tab, backspace
+    value: str    # the character(s), or a key name: enter, shift+enter, ctrl+enter, tab, backspace
     delay: float  # seconds from the previous key press to this one
     hold: float   # seconds the key stays down
     pos: int      # characters of the text correctly on screen after this step
@@ -269,7 +272,7 @@ class _Builder:
     def type_unit(self, unit: str, prev: str, pause: float, pos: int) -> None:
         factor = char_factor(prev, unit)
         if unit == "\n":
-            key = "shift+enter" if self.o.newline_mode == "shift_enter" else "enter"
+            key = NEWLINE_KEYS.get(self.o.newline_mode, "enter")
             self.press(KEY, key, factor, pause, pos)
         elif unit == "\t":
             self.press(KEY, "tab", factor, pause, pos)
@@ -405,7 +408,7 @@ def plan_units(
             i += 1
         prev = units[i - 1].text
     if options.enter_at_end and n:
-        # a moment to look the text over, then plain Enter (also with Shift+Enter line breaks)
+        # a moment to look the text over, then plain Enter (also with Shift/Ctrl+Enter line breaks)
         look = builder.vary(max(0.35, profile.sentence_pause_ms / 1000.0))
         builder.press(KEY, "enter", char_factor(prev, "\n"), look, n)
         builder.tail = 1  # the WPM setting is about the text; this Enter comes on top

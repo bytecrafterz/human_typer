@@ -30,7 +30,7 @@ def replay(plan) -> str:
             screen.append(step.value)
         elif step.value == "backspace":
             screen.pop()
-        elif step.value in ("enter", "shift+enter"):
+        elif step.value in ("enter", "shift+enter", "ctrl+enter"):
             screen.append("\n")
         elif step.value == "tab":
             screen.append("\t")
@@ -103,11 +103,15 @@ def test_typos_only_erase_simple_characters():
                 screen.append("\n" if "enter" in step.value else "\t")
 
 
-def test_newline_and_tab_keys():
-    plan = build_plan("a\nb\tc", TypingProfile(), TextOptions(newline_mode="shift_enter"))
+@pytest.mark.parametrize("mode, key", [("enter", "enter"), ("shift_enter", "shift+enter"),
+                                       ("ctrl_enter", "ctrl+enter")])
+def test_newline_and_tab_keys(mode, key):
+    plan = build_plan("a\nb\tc", TypingProfile(), TextOptions(newline_mode=mode))
     assert [(s.kind, s.value) for s in plan.steps] == [
-        (TEXT, "a"), (KEY, "shift+enter"), (TEXT, "b"), (KEY, "tab"), (TEXT, "c"),
+        (TEXT, "a"), (KEY, key), (TEXT, "b"), (KEY, "tab"), (TEXT, "c"),
     ]
+    final = build_plan("a\nb", TypingProfile(), TextOptions(newline_mode=mode, enter_at_end=True))
+    assert final.steps[-1].value == "enter"  # sending stays plain Enter
 
 
 def test_enter_at_end():
@@ -228,7 +232,7 @@ def test_hotkey_conversions():
 
 def test_settings_roundtrip_and_cleanup(tmp_path):
     path = tmp_path / "settings.json"
-    s = settings_mod.Settings(wpm=90, typos=True, newline_mode="shift_enter")
+    s = settings_mod.Settings(wpm=90, typos=True, newline_mode="ctrl_enter")
     settings_mod.save(s, path)
     assert settings_mod.load(path) == s
     path.write_text('{"wpm": 9999, "newline_mode": "bogus", "typos": "yes", "unknown": 1}', encoding="utf-8")
@@ -239,6 +243,19 @@ def test_settings_roundtrip_and_cleanup(tmp_path):
     assert settings_mod.Settings(enter_at_end=True).text_options().enter_at_end is True
     profile = settings_mod.Settings(variation_pct=50, typo_pct=4).profile()
     assert profile.variability == 0.5 and profile.typo_rate == 0.04
+
+
+def test_real_keys_are_the_default_also_for_older_settings(tmp_path):
+    path = tmp_path / "settings.json"
+    assert settings_mod.Settings().input_method == "keys"
+    # older versions saved their default, Unicode, for everyone: that becomes real keys once
+    path.write_text('{"wpm": 70, "input_method": "unicode"}', encoding="utf-8")
+    assert settings_mod.load(path).input_method == "keys"
+    # a choice saved by this version stays
+    settings_mod.save(settings_mod.Settings(input_method="unicode"), path)
+    assert settings_mod.load(path).input_method == "unicode"
+    path.write_text("[1, 2]", encoding="utf-8")
+    assert settings_mod.load(path) == settings_mod.Settings()
 
 
 # ----- engine -------------------------------------------------------------------------------------

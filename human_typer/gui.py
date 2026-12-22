@@ -738,11 +738,16 @@ class App(ctk.CTk):
     def _build_settings_page(self, p) -> None:
         group = Group(self, p, "Typing")
         self._option_row(group.body, "Send characters as", "input_method",
-                         (("unicode", "Unicode"), ("keys", "Real keys")))
-        self._hint(group.body, "Unicode suits any language and emoji. Real keys press the actual "
-                               "keys, for games and remote desktops.")
+                         (("keys", "Real keys"), ("unicode", "Unicode")))
+        self._hint(group.body, "Real keys press each key like you do, accent keys and AltGr too "
+                               "(á = ´ then a), with the keyboard layout of the window you type into. "
+                               "Emoji and characters that layout lacks go as Unicode, which sends only "
+                               "the character (use it for Chinese or Japanese input).")
         self._option_row(group.body, "Line breaks", "newline_mode",
-                         (("enter", "Enter"), ("shift_enter", "Shift+Enter")))
+                         (("enter", "Enter"), ("shift_enter", "Shift+Enter"), ("ctrl_enter", "Ctrl+Enter")))
+        self._hint(group.body, "Pick the key that starts a new line in your app. Ctrl+Enter only works "
+                               "where the app uses it: plain browser text boxes ignore it, Gmail and "
+                               "Outlook send, Word adds a page break.")
         self._option_row(group.body, "Tab characters", "tab_mode", (("tab", "Tab key"), ("spaces", "4 spaces")))
         self._check_row(group.body, "Skip indentation after line breaks", "skip_indent")
         self._check_row(group.body, "Press Enter when done", "enter_at_end")

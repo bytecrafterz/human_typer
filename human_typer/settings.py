@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 
 CHOICES = {
     "input_method": ("unicode", "keys"),
-    "newline_mode": ("enter", "shift_enter"),
+    "newline_mode": ("enter", "shift_enter", "ctrl_enter"),
     "tab_mode": ("tab", "spaces"),
     "away_mode": ("keep", "pause"),
 }
@@ -50,7 +50,7 @@ class Settings:
     thinking_max_s: float = 2.5
     typos: bool = False
     typo_pct: float = 2.0
-    input_method: str = "unicode"
+    input_method: str = "keys"    # real key presses; "unicode" sends the characters only
     newline_mode: str = "enter"
     tab_mode: str = "tab"
     skip_indent: bool = False
@@ -64,6 +64,7 @@ class Settings:
     hotkey_pause: str = HOTKEY_DEFAULTS["pause"]
     hotkey_stop: str = HOTKEY_DEFAULTS["stop"]
     geometry: str = ""
+    settings_format: int = 2      # 1 (no field): saved when Unicode was the default
 
     def hotkeys(self) -> dict[str, str]:
         return {"start": self.hotkey_start, "pause": self.hotkey_pause, "stop": self.hotkey_stop}
@@ -134,6 +135,12 @@ def load(path: Path | None = None) -> Settings:
     except (OSError, ValueError):
         log.warning("could not read %s, using defaults", path, exc_info=True)
         return settings
+    if not isinstance(data, dict):
+        return settings
+    if "settings_format" not in data and data.get("input_method") == "unicode":
+        # every older file stored the old default, Unicode: real key presses are the default now
+        data["input_method"] = "keys"
+    data.pop("settings_format", None)  # files are always saved in the current format
     for f in fields(Settings):
         if f.name in data:
             default = getattr(settings, f.name)
